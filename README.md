@@ -21,6 +21,12 @@ Needs Docker (image `gt4ps5-build`, toolchain volume `gt4ps5-build-data`) and th
 
 Copy `dist/PPSA99803` to `/data/homebrew/PPSA99803` on the console. After a code change `eboot.bin` is usually enough.
 
+### Release zips
+```
+tools/package-release.sh 1.0.0    # dist/UT2004-PS5-v1.0.0.zip: title and licences, no game data
+tools/package-private.sh 1.0.0    # adds the caches from dist/PPSA99803-full-private.zip; own use only
+```
+
 ### Engine patches
 The engine changes live in the K-Adam clone and are saved here. On a fresh clone (commit `f3c442d`, submodule
 `metoolkit-karma` at `5eca03b`):
