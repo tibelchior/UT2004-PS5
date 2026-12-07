@@ -1,0 +1,20 @@
+build/
+dist/
+data/
+local.env
+*.log
+*.o
+.DS_Store
+# the player's CD key never goes in the repository
+cdkey
+# game data never goes in the repository
+UT2004/
+iso-extract/
+*.iso
+*.u
+*.ut2
+*.utx
+*.uax
+*.umx
+*.usx
+*.ukx

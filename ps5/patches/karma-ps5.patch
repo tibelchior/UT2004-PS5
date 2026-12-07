@@ -1,0 +1,13 @@
+diff --git a/src/internal/Numbers.h b/src/internal/Numbers.h
+index bed542a..1a61ba6 100644
+--- a/src/internal/Numbers.h
++++ b/src/internal/Numbers.h
+@@ -19,7 +19,7 @@ T parseNumber(const char* s, char** end)
+         ++p;
+     T v{};
+     const char* e;
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || defined(__FreeBSD__)
+     // The NDK's libc++ has no floating point from_chars. Bionic's strtod ignores the locale anyway.
+     if constexpr (std::is_floating_point_v<T>)
+     {

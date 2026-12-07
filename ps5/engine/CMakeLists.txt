@@ -1,0 +1,228 @@
+# PS5 (Prospero) cross-build of the UT2004 engine as static libraries. It reuses the engine's own module
+# CMakeLists (UT_SRC/<Module>/CMakeLists.txt) and only supplies what they expect from the top-level project.
+cmake_minimum_required(VERSION 3.26)
+project(UT2004PS5 LANGUAGES C CXX)
+set(UT_SRC "" CACHE PATH "K-Adam/UT2004 source tree")
+set(UT_GLESVK_DIR "" CACHE PATH "")
+set(UT_GLESVK_LIB "" CACHE FILEPATH "")
+set(GLES_HEADERS "" CACHE PATH "")
+set(UT_STATIC_LINK ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE OFF)
+include(FetchContent)
+set(FETCHCONTENT_QUIET ON)
+
+# ---- third party libraries (static) ----
+set(ZLIB_ROOT "$ENV{PS5_ZLIB}")
+find_package(ZLIB REQUIRED)
+set(BUILD_SHARED_LIBS OFF)
+FetchContent_Declare(ogg GIT_REPOSITORY https://github.com/xiph/ogg.git GIT_TAG v1.3.5 GIT_SHALLOW ON)
+FetchContent_Declare(vorbis GIT_REPOSITORY https://github.com/xiph/vorbis.git GIT_TAG v1.3.7 GIT_SHALLOW ON)
+set(INSTALL_DOCS OFF CACHE BOOL "" FORCE)
+set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(ogg)
+set(OGG_INCLUDE_DIR ${ogg_SOURCE_DIR}/include ${ogg_BINARY_DIR}/include CACHE STRING "" FORCE)
+set(OGG_LIBRARY ogg CACHE STRING "" FORCE)
+FetchContent_MakeAvailable(vorbis)
+add_library(Vorbis::vorbisfile ALIAS vorbisfile)
+
+FetchContent_Declare(squish URL https://downloads.sourceforge.net/project/libsquish/libsquish-1.15.tgz DOWNLOAD_EXTRACT_TIMESTAMP ON)
+FetchContent_GetProperties(squish)
+if(NOT squish_POPULATED)
+  FetchContent_Populate(squish)
+endif()
+add_library(squish STATIC ${squish_SOURCE_DIR}/alpha.cpp ${squish_SOURCE_DIR}/clusterfit.cpp ${squish_SOURCE_DIR}/colourblock.cpp
+  ${squish_SOURCE_DIR}/colourfit.cpp ${squish_SOURCE_DIR}/colourset.cpp ${squish_SOURCE_DIR}/maths.cpp
+  ${squish_SOURCE_DIR}/rangefit.cpp ${squish_SOURCE_DIR}/singlecolourfit.cpp ${squish_SOURCE_DIR}/squish.cpp)
+target_include_directories(squish PUBLIC ${squish_SOURCE_DIR})
+set(SQUISH_TARGET squish)
+
+# speex (patched as the vcpkg port does) and speexdsp
+function(ut_fetch name repo commit)
+  cmake_parse_arguments(A "" "" "PATCHES;COPY" ${ARGN})
+  find_package(Git REQUIRED)
+  set(commands "")
+  while(A_PATCHES)
+    list(POP_FRONT A_PATCHES dir patch)
+    list(APPEND commands COMMAND ${GIT_EXECUTABLE} -C ${dir} apply --whitespace=nowarn ${patch})
+  endwhile()
+  foreach(f ${A_COPY})
+    list(APPEND commands COMMAND ${CMAKE_COMMAND} -E copy ${f} .)
+  endforeach()
+  list(POP_FRONT commands)
+  FetchContent_Declare(${name} SOURCE_DIR ${CMAKE_BINARY_DIR}/_deps/${name}-src GIT_REPOSITORY ${repo} GIT_TAG ${commit}
+    UPDATE_DISCONNECTED ON PATCH_COMMAND ${commands})
+  FetchContent_MakeAvailable(${name})
+endfunction()
+file(STRINGS ${UT_SRC}/ports/speex/portfile.cmake SPEEX_REF REGEX "^ *REF [0-9a-f]+")
+string(REGEX MATCH "REF ([0-9a-f]+)" _ "${SPEEX_REF}")
+ut_fetch(speex https://github.com/xiph/speex.git ${CMAKE_MATCH_1}
+  PATCHES . ${UT_SRC}/ports/speex/ut2004.patch COPY ${UT_SRC}/ports/speex/CMakeLists.txt)
+FetchContent_Declare(speexdsp GIT_REPOSITORY https://github.com/xiph/speexdsp.git GIT_TAG SpeexDSP-1.2.1 GIT_SHALLOW ON)
+FetchContent_GetProperties(speexdsp)
+if(NOT speexdsp_POPULATED)
+  FetchContent_Populate(speexdsp)
+endif()
+set(SDSP ${speexdsp_SOURCE_DIR})
+set(INCLUDE_STDINT "#include <stdint.h>")
+set(SIZE16 int16_t)
+set(USIZE16 uint16_t)
+set(SIZE32 int32_t)
+set(USIZE32 uint32_t)
+configure_file(${SDSP}/include/speex/speexdsp_config_types.h.in ${CMAKE_BINARY_DIR}/speexdsp_inc/speex/speexdsp_config_types.h @ONLY)
+add_library(speexdsp STATIC ${SDSP}/libspeexdsp/buffer.c ${SDSP}/libspeexdsp/fftwrap.c ${SDSP}/libspeexdsp/filterbank.c
+  ${SDSP}/libspeexdsp/jitter.c ${SDSP}/libspeexdsp/kiss_fft.c ${SDSP}/libspeexdsp/kiss_fftr.c ${SDSP}/libspeexdsp/mdf.c
+  ${SDSP}/libspeexdsp/preprocess.c ${SDSP}/libspeexdsp/resample.c ${SDSP}/libspeexdsp/scal.c)
+configure_file(${SDSP}/include/speex/speexdsp_config_types.h.in ${CMAKE_BINARY_DIR}/speexdsp_inc/speexdsp_config_types.h @ONLY)
+target_include_directories(speexdsp PUBLIC ${SDSP}/include ${CMAKE_BINARY_DIR}/speexdsp_inc ${CMAKE_BINARY_DIR}/speexdsp_inc/speex PRIVATE ${SDSP}/libspeexdsp)
+target_compile_definitions(speexdsp PRIVATE FLOATING_POINT USE_KISS_FFT EXPORT= VAR_ARRAYS)
+target_link_libraries(speex PUBLIC speexdsp)
+
+# Bullet at the version vcpkg ships, as the unity sources the Karma layer needs
+FetchContent_Declare(bullet3
+  URL https://github.com/bulletphysics/bullet3/archive/3.25.tar.gz
+  URL_HASH SHA512=7086e5fcf69635801bb311261173cb8d173b712ca1bd78be03df48fad884674e85512861190e45a1a62d5627aaad65cde08c175c44a3be9afa410d3dfd5358d4
+  SOURCE_SUBDIR none)
+FetchContent_MakeAvailable(bullet3)
+foreach(lib LinearMath BulletCollision BulletDynamics)
+  add_library(${lib} STATIC ${bullet3_SOURCE_DIR}/src/bt${lib}All.cpp)
+  target_include_directories(${lib} SYSTEM PUBLIC ${bullet3_SOURCE_DIR}/src)
+endforeach()
+target_link_libraries(BulletCollision PUBLIC LinearMath)
+target_link_libraries(BulletDynamics PUBLIC BulletCollision)
+file(WRITE ${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}/bullet-config.cmake
+  "set(BULLET_ROOT_DIR ${bullet3_SOURCE_DIR})\nset(BULLET_INCLUDE_DIRS ${bullet3_SOURCE_DIR}/src)\nset(BULLET_LIBRARIES \$<BUILD_INTERFACE:BulletDynamics>)\n")
+
+# OpenAL Soft built in (Null backend patched to feed sceAudioOut, see ps5/patches/openal)
+FetchContent_Declare(openal URL https://github.com/kcat/openal-soft/archive/refs/tags/1.24.3.tar.gz DOWNLOAD_EXTRACT_TIMESTAMP ON)
+FetchContent_GetProperties(openal)
+if(NOT openal_POPULATED)
+  FetchContent_Populate(openal)
+endif()
+execute_process(COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/../patches/openal/apply.py ${openal_SOURCE_DIR} COMMAND_ERROR_IS_FATAL ANY)
+set(LIBTYPE STATIC CACHE STRING "" FORCE)
+foreach(o UTILS EXAMPLES INSTALL TESTS NO_CONFIG_UTIL INSTALL_CONFIG INSTALL_HRTF_DATA INSTALL_AMBDEC_PRESETS INSTALL_EXAMPLES INSTALL_UTILS)
+  set(ALSOFT_${o} OFF CACHE BOOL "" FORCE)
+endforeach()
+foreach(o ALSA OSS SOLARIS SNDIO PORTAUDIO PULSEAUDIO PIPEWIRE JACK COREAUDIO OPENSL WAVE SDL2 WINMM DSOUND WASAPI)
+  set(ALSOFT_BACKEND_${o} OFF CACHE BOOL "" FORCE)
+  set(ALSOFT_REQUIRE_${o} OFF CACHE BOOL "" FORCE)
+endforeach()
+set(ALSOFT_RTKIT OFF CACHE BOOL "" FORCE)
+set(ALSOFT_EMBED_HRTF_DATA ON CACHE BOOL "" FORCE)
+add_subdirectory(${openal_SOURCE_DIR} ${CMAKE_BINARY_DIR}/openal EXCLUDE_FROM_ALL)
+set(OPENAL_INCLUDE_DIR ${openal_SOURCE_DIR}/include)
+
+# ---- engine ----
+add_library(ut_common INTERFACE)
+target_compile_features(ut_common INTERFACE cxx_std_17)
+target_compile_definitions(ut_common INTERFACE
+  UNICODE _UNICODE __STATIC_LINK=1 DO_GUARD=1 DO_CHECK=1 DO_STAT=1 DO_CLOCK=1 DO_GUARD_SLOW=0 DO_STAT_SLOW=0 DO_CLOCK_SLOW=0 DO_CHECK_SLOW=0
+  __FILE_NOCASE=1 _FILE_OFFSET_BITS=64 UT_PS5=1)
+target_compile_options(ut_common INTERFACE
+  -fshort-wchar -fno-builtin-wcslen -fsigned-char -fno-strict-aliasing -fno-delete-null-pointer-checks -w
+  $<$<COMPILE_LANGUAGE:CXX>:-fdelayed-template-parsing> -mms-bitfields)
+include(CheckCXXCompilerFlag)
+check_cxx_compiler_flag(-fno-lifetime-dse UT_HAS_NO_LIFETIME_DSE)
+if(UT_HAS_NO_LIFETIME_DSE)
+  target_compile_options(ut_common INTERFACE $<$<COMPILE_LANGUAGE:CXX>:-fno-lifetime-dse>)
+endif()
+find_package(Threads REQUIRED)
+target_link_libraries(ut_common INTERFACE Threads::Threads karma_api)
+
+function(ut_module name type)
+  cmake_parse_arguments(A "" "OUTPUT" "SOURCES;PCH;NOPCH;DEPS" ${ARGN})
+  list(TRANSFORM A_SOURCES PREPEND ${CMAKE_CURRENT_SOURCE_DIR}/Src/ REGEX "^[^/]")
+  if(type STREQUAL "SHARED")
+    string(TOUPPER ${name} up)
+    add_library(${name} STATIC ${A_SOURCES})
+    set_property(GLOBAL APPEND PROPERTY UT_LINKED_PACKAGES ${name})
+    target_compile_definitions(${name} PRIVATE ${up}_API= GPackage=G${name}Package)
+  else()
+    add_executable(${name} ${A_SOURCES})
+  endif()
+  if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/Inc)
+    target_include_directories(${name} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/Inc)
+  endif()
+  target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Src)
+  target_link_libraries(${name} PUBLIC ${A_DEPS} PRIVATE ut_common)
+endfunction()
+
+find_package(nlohmann_json QUIET)
+if(NOT TARGET nlohmann_json::nlohmann_json)
+  FetchContent_Declare(json URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)
+  FetchContent_MakeAvailable(json)
+endif()
+
+add_subdirectory(${UT_SRC}/Tools/NVTriStrip ${CMAKE_BINARY_DIR}/nvtristrip)
+add_subdirectory(${UT_SRC}/metoolkit-karma ${CMAKE_BINARY_DIR}/karma)
+# SDL3: headers only for now (the PS5 SDL3 platform layer is a later step); the renderer is the GLES-on-Vulkan shim.
+FetchContent_Declare(sdl3 URL https://github.com/libsdl-org/SDL/releases/download/release-3.2.22/SDL3-3.2.22.tar.gz DOWNLOAD_EXTRACT_TIMESTAMP ON)
+FetchContent_GetProperties(sdl3)
+if(NOT sdl3_POPULATED)
+  FetchContent_Populate(sdl3)
+endif()
+# the virtual joystick option is tied to HIDAPI; the title feeds it from scePad
+file(READ ${sdl3_SOURCE_DIR}/CMakeLists.txt SDL_CML)
+string(REPLACE "dep_option(SDL_VIRTUAL_JOYSTICK    \"Enable the virtual-joystick driver\" ON SDL_HIDAPI OFF)" "option(SDL_VIRTUAL_JOYSTICK \"Enable the virtual-joystick driver\" ON)" SDL_CML "${SDL_CML}")
+file(WRITE ${sdl3_SOURCE_DIR}/CMakeLists.txt "${SDL_CML}")
+set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+set(SDL_STATIC ON CACHE BOOL "" FORCE)
+set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
+foreach(o X11 WAYLAND KMSDRM OPENGL OPENGLES VULKAN RENDER_D3D METAL OFFSCREEN ALSA PULSEAUDIO PIPEWIRE JACK SNDIO OSS DBUS IBUS LIBUDEV HIDAPI HAPTIC SENSOR CAMERA GPU RENDER_GPU DIALOG TRAY LIBURING)
+  set(SDL_${o} OFF CACHE BOOL "" FORCE)
+endforeach()
+set(SDL_DUMMYVIDEO ON CACHE BOOL "" FORCE)
+set(SDL_DUMMYAUDIO ON CACHE BOOL "" FORCE)
+set(SDL_VIRTUAL_JOYSTICK ON CACHE BOOL "" FORCE)
+set(SDL_UNIX_CONSOLE_BUILD ON CACHE BOOL "" FORCE)
+add_subdirectory(${sdl3_SOURCE_DIR} ${CMAKE_BINARY_DIR}/sdl3 EXCLUDE_FROM_ALL)
+target_include_directories(SDL3-static INTERFACE ${GLES_HEADERS})
+set(UT_GLESVK ON)
+set(GLESVK_INCLUDE_DIR ${UT_GLESVK_DIR})
+set(GLESVK_LIBRARY ${UT_GLESVK_LIB})
+set(GLES_TARGET "")
+# Http (curl) and WebRTC (libdatachannel, OpenSSL) are online features the console build leaves out: stubs.
+add_library(Http STATIC ${CMAKE_CURRENT_SOURCE_DIR}/stubs/HttpStub.cpp)
+target_include_directories(Http PUBLIC ${UT_SRC}/Http/Inc)
+target_link_libraries(Http PRIVATE ut_common)
+foreach(m Core Engine Fire OpenGLDrv ALAudio XGame)
+  add_subdirectory(${UT_SRC}/${m} ${CMAKE_BINARY_DIR}/${m})
+endforeach()
+
+# IpDrv without WebRtc.cpp (stubbed in stubs/WebRtcStub.cpp)
+ut_module(IpDrv SHARED
+  SOURCES ${UT_SRC}/IpDrv/Src/AssetDownload.cpp ${UT_SRC}/IpDrv/Src/HTTPDownload.cpp ${UT_SRC}/IpDrv/Src/InternetLink.cpp ${UT_SRC}/IpDrv/Src/IpDrv.cpp
+          ${UT_SRC}/IpDrv/Src/MasterServerClient.cpp ${UT_SRC}/IpDrv/Src/MasterServerUplink.cpp ${UT_SRC}/IpDrv/Src/TcpLink.cpp
+          ${UT_SRC}/IpDrv/Src/TcpNetDriver.cpp ${UT_SRC}/IpDrv/Src/UCompressCommandlet.cpp ${UT_SRC}/IpDrv/Src/UdpLink.cpp
+          ${UT_SRC}/IpDrv/Src/UnIpDrvNative.cpp ${UT_SRC}/IpDrv/Src/UnSocket.cpp ${UT_SRC}/IpDrv/Src/WebMaster.cpp
+          ${UT_SRC}/IpDrv/Src/WebRtcCommon.cpp ${CMAKE_CURRENT_SOURCE_DIR}/stubs/WebRtcStub.cpp
+  DEPS Engine)
+target_include_directories(IpDrv PUBLIC ${UT_SRC}/IpDrv/Inc PRIVATE ${UT_SRC}/IpDrv/Src)
+target_link_libraries(IpDrv PRIVATE nlohmann_json::nlohmann_json Http)
+target_compile_definitions(IpDrv PRIVATE UT_VERSION="ps5" UT_UPDATE_URL="")
+foreach(m UWeb XInterface Onslaught Editor SDLDrv)
+  add_subdirectory(${UT_SRC}/${m} ${CMAKE_BINARY_DIR}/${m})
+endforeach()
+target_include_directories(SDLDrv PRIVATE ${UT_GLESVK_DIR})
+target_link_libraries(ALAudio PUBLIC OpenAL)
+
+# The launcher (UT2004_main) as a static library; the title's own main() sets up the console and calls it.
+set(L ${UT_SRC}/SDLLaunch/Src)
+add_library(ut2004_launch STATIC ${L}/SDLLaunch.cpp ${L}/SDLLaunchContent.cpp ${CMAKE_CURRENT_SOURCE_DIR}/stubs/LaunchStub.cpp)
+target_include_directories(ut2004_launch PRIVATE ${L} ${UT_GLESVK_DIR} ${OPENAL_INCLUDE_DIR} ${UT_SRC}/Engine/Src ${UT_SRC}/OpenGLDrv/Src)
+target_compile_definitions(ut2004_launch PRIVATE UT_PORT_VERSION="ps5")
+target_link_libraries(ut2004_launch PUBLIC Engine SDLDrv OpenGLDrv ALAudio Fire IpDrv UWeb XGame XInterface Onslaught Editor SDL3::SDL3 ZLIB::ZLIB PRIVATE ut_common Http)
+
+# appGetDllHandle finds the linked packages by their GLoaded<Package> flag; the console has no dlsym for the executable.
+get_property(pkgs GLOBAL PROPERTY UT_LINKED_PACKAGES)
+set(decls "")
+set(checks "")
+foreach(pkg ${pkgs})
+  string(APPEND decls "extern unsigned char GLoaded${pkg};\n")
+  string(APPEND checks "\tif (!strcmp(Symbol, \"GLoaded${pkg}\")) return &GLoaded${pkg};\n")
+endforeach()
+file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/LinkedPackages.cpp CONTENT
+  "#include <string.h>\n${decls}extern \"C\" void* appLinkedPackage(const char* Symbol)\n{\n${checks}\treturn 0;\n}\n")
+target_sources(ut2004_launch PRIVATE ${CMAKE_BINARY_DIR}/LinkedPackages.cpp)

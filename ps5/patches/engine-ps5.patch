@@ -1,0 +1,1792 @@
+diff --git a/ALAudio/Inc/ALAudioCapture.h b/ALAudio/Inc/ALAudioCapture.h
+index 0bffdcb..6ca032b 100644
+--- a/ALAudio/Inc/ALAudioCapture.h
++++ b/ALAudio/Inc/ALAudioCapture.h
+@@ -16,8 +16,10 @@
+ #include "ALAudio.h"
+ 
+ // OpenAL is loaded at runtime through ALFuncs.h, only its types and constants come from the headers.
++#ifndef UT_PS5
+ #define AL_NO_PROTOTYPES
+ #define ALC_NO_PROTOTYPES
++#endif
+ #include "AL/al.h"
+ #include "AL/alc.h"
+ 
+diff --git a/ALAudio/Inc/ALAudioSubsystem.h b/ALAudio/Inc/ALAudioSubsystem.h
+index c2f40d0..957ef5e 100644
+--- a/ALAudio/Inc/ALAudioSubsystem.h
++++ b/ALAudio/Inc/ALAudioSubsystem.h
+@@ -17,7 +17,7 @@ Revision history:
+ #pragma pack (push,8)
+ 
+ // Emscripten's OpenAL is linked in, FindProcs takes the addresses of its functions.
+-#if !__EMSCRIPTEN__
++#if !__EMSCRIPTEN__ && !defined(UT_PS5)
+ #define AL_NO_PROTOTYPES
+ #define ALC_NO_PROTOTYPES
+ #endif
+diff --git a/ALAudio/Src/ALAudioSubsystem.cpp b/ALAudio/Src/ALAudioSubsystem.cpp
+index 5d57967..de46e8e 100644
+--- a/ALAudio/Src/ALAudioSubsystem.cpp
++++ b/ALAudio/Src/ALAudioSubsystem.cpp
+@@ -281,10 +281,16 @@ UBOOL UALAudioSubsystem::Init()
+ 
+ 	if( USound::Audio )
+ 		return 1;
++#ifdef UT_PS5
++	fprintf(stderr,"[ps5-audio] init begins\n");
++#endif
+ 
+ #if DYNAMIC_BIND
+ 	guard(DynamicBinding);
+-#if !__EMSCRIPTEN__
++#if defined(UT_PS5)
++	// OpenAL Soft is linked in: the entry points come from its own table.
++	DLLHandle = (void*)1;
++#elif !__EMSCRIPTEN__
+ 	// OpenAL Soft as the Windows build copies it into System/, as Linux installs it and as the APK packages it.
+ 	static const TCHAR* const Libraries[] = { TEXT("OpenAL32.dll"), TEXT("libopenal.so.1"), TEXT("libopenal.so") };
+ 	DLLHandle = NULL;
+@@ -305,9 +311,16 @@ UBOOL UALAudioSubsystem::Init()
+ 	unguard;
+ #endif
+ 
++#ifdef UT_PS5
++	fprintf(stderr,"[ps5-audio] opening device\n");
++#endif
+ 	guard(alcOpenDevice);
+ 	SoundDevice = alcOpenDevice( NULL );
+ 	unguard;
++#ifdef UT_PS5
++	fprintf(stderr,"[ps5-audio] device opened\n");
++#endif
++
+ 	if( !SoundDevice )
+ 	{
+ 		debugf(NAME_Init,TEXT("ALAudio: no OpenAL devices found."));
+@@ -318,6 +331,10 @@ UBOOL UALAudioSubsystem::Init()
+ 	guard(alcCreateContext);
+ 	SoundContext = alcCreateContext( SoundDevice, Caps );
+ 	unguard;
++#ifdef UT_PS5
++	fprintf(stderr,"[ps5-audio] context created\n");
++#endif
++
+ 	if( !SoundContext )
+ 	{
+ 		debugf(NAME_Init, TEXT("ALAudio: context creation failed."));
+@@ -331,6 +348,10 @@ UBOOL UALAudioSubsystem::Init()
+         guard(alcMakeContextCurrent);
+         alcMakeContextCurrent( SoundContext );
+         unguard;
++#ifdef UT_PS5
++	fprintf(stderr,"[ps5-audio] context current\n");
++#endif
++
+ 	
+ 	if ( alError(TEXT("Init")) )
+ 	{
+@@ -441,12 +462,22 @@ UBOOL UALAudioSubsystem::Init()
+ 	VoiceModule = new FALVoiceModule( this );
+ #endif
+ 
++#ifdef UT_PS5
++	fprintf(stderr,"[ps5-audio] sources ready\n");
++#endif
+ 	// Init streaming thread.
+ 	StreamManager = new FALAudioStreamManager();
+ 	StreamManager->Init();
+ 
++#ifdef UT_PS5
++	fprintf(stderr,"[ps5-audio] streams ready\n");
++#endif
+ 	// Base init.
+ 	UAudioSubsystem::Init();
++#ifdef UT_PS5
++	fprintf(stderr,"[ps5-audio] init done\n");
++#endif
++
+ 
+ 	// Initialized.
+ 	LastRealtime	= 1;
+@@ -984,7 +1015,9 @@ void UALAudioSubsystem::FindProc( void*& ProcAddress, char* Name, char* SupportN
+ 
+ // All entry points should come from alGetProcAddress or alcGetProcAddress,
+ // since OpenAL may return different values than the DLL exports.
+-#if DYNAMIC_BIND
++#if defined(UT_PS5)
++	ProcAddress = (void*)::alcGetProcAddress( NULL, (const ALCchar*)Name );
++#elif DYNAMIC_BIND
+ 	if( !ProcAddress )
+ 		ProcAddress = appGetDllExport( DLLHandle, appFromAnsi(Name) );
+ #endif
+diff --git a/Core/Inc/Core.h b/Core/Inc/Core.h
+index 59f3614..5b317e2 100644
+--- a/Core/Inc/Core.h
++++ b/Core/Inc/Core.h
+@@ -44,6 +44,9 @@
+ 
+ // Sizes.
+ enum {DEFAULT_ALIGNMENT = 8 }; // Default boundary to align memory allocations on.
++#ifdef CACHE_LINE_SIZE
++#undef CACHE_LINE_SIZE  // FreeBSD (PS5) machine/param.h
++#endif
+ enum {CACHE_LINE_SIZE   = 32}; // Cache line size.
+ 
+ // Variable arguments.
+diff --git a/Core/Inc/FMallocAnsi.h b/Core/Inc/FMallocAnsi.h
+index 40f7fe0..cbf45ea 100644
+--- a/Core/Inc/FMallocAnsi.h
++++ b/Core/Inc/FMallocAnsi.h
+@@ -18,6 +18,17 @@
+ #define ANSI_FREE free
+ #endif
+ 
++#ifdef UT_PS5
++#include <time.h>
++// Allocator timing for the slow-tick report: [0] malloc ms, [1] realloc ms, [2] free ms, [3] worst single call ms, [4] calls.
++extern "C" double ut_ps5_mal[5];
++double ut_ps5_mal[5];
++static inline double Ps5NowMs() { timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return t.tv_sec*1000.0 + t.tv_nsec/1e6; }
++#define PS5_MAL(i,expr) do{ double _t=Ps5NowMs(); expr; double _d=Ps5NowMs()-_t; ut_ps5_mal[i]+=_d; ut_ps5_mal[4]+=1; if(_d>ut_ps5_mal[3]) ut_ps5_mal[3]=_d; }while(0)
++#else
++#define PS5_MAL(i,expr) expr
++#endif
++
+ //
+ // ANSI C memory allocator.
+ //
+@@ -29,7 +40,7 @@ public:
+ 	{
+ 		guard(FMallocAnsi::Malloc);
+ 		check(Size>=0);
+-		void* Ptr = ANSI_MALLOC( Size );
++		void* Ptr; PS5_MAL(0, Ptr = ANSI_MALLOC( Size ));
+ 		check(Ptr);
+ 		return Ptr;
+ 		unguard;
+@@ -42,11 +53,11 @@ public:
+ if ((PTRINT) Ptr < 0x1000) Ptr = NULL;
+ 		if( Ptr && NewSize )
+ 		{
+-			Result = ANSI_REALLOC( Ptr, NewSize );
++			PS5_MAL(1, Result = ANSI_REALLOC( Ptr, NewSize ));
+ 		}
+ 		else if( NewSize )
+ 		{
+-			Result = ANSI_MALLOC( NewSize );
++			PS5_MAL(1, Result = ANSI_MALLOC( NewSize ));
+ 		}
+ 		else
+ 		{
+@@ -61,7 +72,7 @@ if ((PTRINT) Ptr < 0x1000) Ptr = NULL;
+ 	void Free( void* Ptr )
+ 	{
+ 		guard(FMallocAnsi::Free);
+-		ANSI_FREE( Ptr );
++		PS5_MAL(2, ANSI_FREE( Ptr ));
+ 		unguard;
+ 	}
+ 	void DumpAllocs()
+diff --git a/Core/Inc/FMallocDebug.h b/Core/Inc/FMallocDebug.h
+index 7665dc9..b251508 100644
+--- a/Core/Inc/FMallocDebug.h
++++ b/Core/Inc/FMallocDebug.h
+@@ -6,7 +6,9 @@
+ 		* Created by Tim Sweeney
+ =============================================================================*/
+ 
++#ifndef __FreeBSD__
+ #include <malloc.h>
++#endif
+ 
+ // Tags.
+ enum {MEM_PreTag =0xf0ed1cee};
+diff --git a/Core/Inc/FOutputDeviceFile.h b/Core/Inc/FOutputDeviceFile.h
+index 1d4bdb2..f0b8232 100644
+--- a/Core/Inc/FOutputDeviceFile.h
++++ b/Core/Inc/FOutputDeviceFile.h
+@@ -36,6 +36,21 @@ public:
+ 	}
+ 	void Serialize( const TCHAR* Data, enum EName Event )
+ 	{
++#ifdef UT_PS5
++		{
++			// A line repeated every frame (Karma's missing ragdoll assets did that thousands of times) costs a console file
++			// write each, so only its first of a run is kept.
++			static TCHAR Last[256] = {0};
++			static EName LastEvent = NAME_None;
++			if( Event==LastEvent && appStrncmp( Data, Last, ARRAY_COUNT(Last)-1 )==0 )
++				return;
++			LastEvent = Event;
++			appStrncpy( Last, Data, ARRAY_COUNT(Last) );
++		}
++		// The console loses what a killed process wrote to this file; the launcher's log keeps every line.
++		if( !FName::SafeSuppressed(Event) )
++			fprintf( stderr, "[%s] %s\n", *FName(Event), TCHAR_TO_ANSI(Data) );
++#endif
+ 		static UBOOL Entry=0;
+ 		if( !GIsCriticalError || Entry )
+ 		{
+diff --git a/Core/Inc/Ps5Cost.h b/Core/Inc/Ps5Cost.h
+new file mode 100644
+index 0000000..ac5b202
+--- /dev/null
++++ b/Core/Inc/Ps5Cost.h
+@@ -0,0 +1,26 @@
++// PS5 port diagnostics: per-frame cost by name, collected in ps5/glue/ps5_io.cpp and logged every 300 frames.
++#pragma once
++#ifdef UT_PS5
++extern "C" double ut_ps5_ms(void);
++extern "C" void ut_ps5_cost(const char* Group, const char* Name, double Ms);
++extern "C" void ut_ps5_cost_report(int Frames);
++// The per actor and per draw timers cost frame time themselves: define UT_PS5_COSTS to measure again.
++#ifdef UT_PS5_COSTS
++struct FPs5Cost
++{
++	const char* Group; const char* Name; double Start;
++	FPs5Cost( const char* G, const char* N ) : Group(G), Name(N), Start(ut_ps5_ms()) {}
++	~FPs5Cost() { ut_ps5_cost( Group, Name, ut_ps5_ms()-Start ); }
++};
++// The same for an object's class (the name is converted when the scope ends).
++#define PS5_CLASS_COST(Var,GroupName,Object) \
++	struct { const char* Group; UClass* Class; double Start; \
++		struct FEnd { const char* G; UClass* C; double S; ~FEnd() { ut_ps5_cost( G, appToAnsi(C->GetName()), ut_ps5_ms()-S ); } }; } Var##Info = { GroupName, (Object)->GetClass(), 0 }; \
++	decltype(Var##Info)::FEnd Var = { Var##Info.Group, Var##Info.Class, ut_ps5_ms() };
++#else
++struct FPs5Cost { FPs5Cost( const char*, const char* ) {} };
++#define PS5_CLASS_COST(Var,GroupName,Object)
++#endif
++#else
++#define PS5_CLASS_COST(Var,GroupName,Object)
++#endif
+diff --git a/Core/Src/FFileManagerStd.cpp b/Core/Src/FFileManagerStd.cpp
+index 3ba6b22..eb8733a 100644
+--- a/Core/Src/FFileManagerStd.cpp
++++ b/Core/Src/FFileManagerStd.cpp
+@@ -1,6 +1,9 @@
+ // The standard headers go before the engine's, whose macros (check, clock, min, max) break them
+ #pragma pack(push,8)
+ #include <filesystem>
++#include <list>
++#include <algorithm>
++#include <mutex>
+ #include <string>
+ #include <system_error>
+ #ifdef _WIN32
+@@ -133,11 +136,23 @@ namespace
+ {
+ 
+ // Reads the descriptor itself, stdio would add system calls to every seek.
++#ifdef UT_PS5
++// The console allows few open files per process, and the engine keeps every loaded package open. Readers
++// give their descriptor back when too many are open and take one again when read from.
++class FArchiveFileReader;
++static std::list<FArchiveFileReader*> GOpenReaders;
++static std::mutex GOpenReadersLock;
++static size_t MaxOpenReaders = 32;
++#endif
++
+ class FArchiveFileReader : public FArchive
+ {
+ public:
+-	FArchiveFileReader( const TCHAR* InFilename, FILE* InFile, FOutputDevice* InError, INT InSize )
++	FArchiveFileReader( const TCHAR* InFilename, FILE* InFile, FOutputDevice* InError, INT InSize, const std::string& InNative = std::string() )
+ 	:	Filename	( InFilename )
++#ifdef UT_PS5
++	,	Native		( InNative )
++#endif
+ 	,	File		( InFile )
+ 	,	Error		( InError )
+ 	,	Size		( InSize )
+@@ -146,6 +161,13 @@ public:
+ 	,	BufferCount	( 0 )
+ 	{
+ 		ArIsLoading = ArIsPersistent = 1;
++#ifdef UT_PS5
++		if( File )
++		{
++			std::lock_guard<std::mutex> Lock( GOpenReadersLock );
++			Track();
++		}
++#endif
+ 	}
+ 	~FArchiveFileReader()
+ 	{
+@@ -165,7 +187,7 @@ public:
+ 		check(InPos>=0);
+ 		check(InPos<=Size);
+ 		DOUBLE StartTime = appSeconds();
+-		if( lseek( fileno(File), InPos, SEEK_SET )<0 )
++		if( !Open() || lseek( fileno(File), InPos, SEEK_SET )<0 )
+ 		{
+ 			ArIsError = 1;
+ 			Error->Logf( TEXT("seek failed %s %i/%i: %i %i"), *Filename, InPos, Size, Pos, (INT)errno );
+@@ -188,6 +210,15 @@ public:
+ 	}
+ 	UBOOL Close()
+ 	{
++#ifdef UT_PS5
++		std::lock_guard<std::mutex> Lock( GOpenReadersLock );
++		if( Tracked )
++		{
++			GOpenReaders.erase( Where );
++			Tracked = 0;
++		}
++		Native.clear();
++#endif
+ 		if( File )
+ 			fclose( File );
+ 		File = NULL;
+@@ -228,6 +259,69 @@ public:
+ 	}
+ private:
+ 	FString			Filename;
++#ifdef UT_PS5
++	std::string		Native;
++	std::list<FArchiveFileReader*>::iterator Where;
++	UBOOL			Tracked = 0;
++public:
++	// Under the lock: fopen, and when the console is out of descriptors give back the oldest ones and try again.
++	static FILE* OpenEvicting( const char* Path )
++	{
++		FILE* F = fopen( Path, "rb" );
++		while( !F && errno==EMFILE && GOpenReaders.size()>2 )
++		{
++			MaxOpenReaders = std::max<size_t>( 4, GOpenReaders.size()/2 );
++			fprintf( stderr, "[ps5-file] descriptor limit hit, keeping %d open\n", (int)MaxOpenReaders );
++			while( GOpenReaders.size() > MaxOpenReaders )
++			{
++				FArchiveFileReader* Old = GOpenReaders.back();
++				GOpenReaders.pop_back();
++				Old->Tracked = 0;
++				if( Old->File )
++					fclose( Old->File );
++				Old->File = NULL;
++			}
++			F = fopen( Path, "rb" );
++		}
++		return F;
++	}
++private:
++	// Under the lock: most recently used first, the oldest give up their descriptor.
++	void Track()
++	{
++		if( Tracked )
++			GOpenReaders.erase( Where );
++		GOpenReaders.push_front( this );
++		Where = GOpenReaders.begin();
++		Tracked = 1;
++		while( GOpenReaders.size() > MaxOpenReaders )
++		{
++			FArchiveFileReader* Old = GOpenReaders.back();
++			GOpenReaders.pop_back();
++			Old->Tracked = 0;
++			if( Old->File )
++				fclose( Old->File );
++			Old->File = NULL;
++		}
++	}
++	// The descriptor, opened again at the logical position when it was given up.
++	UBOOL Open()
++	{
++		std::lock_guard<std::mutex> Lock( GOpenReadersLock );
++		if( !File )
++		{
++			if( Native.empty() )
++				return 0;
++			File = OpenEvicting( Native.c_str() );
++			if( !File )
++				return 0;
++			if( lseek( fileno(File), BufferBase+BufferCount, SEEK_SET )<0 )
++				return 0;
++		}
++		Track();
++		return 1;
++	}
++#endif
+ 	FILE*			File;
+ 	FOutputDevice*	Error;
+ 	INT				Size;
+@@ -239,6 +333,13 @@ private:
+ 	UBOOL Read( void* Data, INT Count )
+ 	{
+ 		DOUBLE StartTime = appSeconds();
++#ifdef UT_PS5
++		if( !Open() )
++		{
++			ArIsError = 1;
++			return 0;
++		}
++#endif
+ #if __EMSCRIPTEN__
+ 		INT Got = ut_content_read( fileno(File), Data, Count );
+ #else
+@@ -290,6 +391,9 @@ public:
+ 		if( File )
+ 		{
+ 			Flush();
++#ifdef UT_PS5
++			fprintf( stderr, "[ps5-file] closing writer at %d\n", (int)Pos );
++#endif
+ 			if( fclose( File )!=0 )
+ 			{
+ 				ArIsError = 1;
+@@ -319,12 +423,31 @@ public:
+ 	}
+ 	void Flush()
+ 	{
++#ifdef UT_PS5
++		// Plain write() calls, and a line in the launcher's log for the big files.
++		const BYTE* P = Buffer;
++		INT Left = BufferCount;
++		while( Left > 0 )
++		{
++			ssize_t Got = write( fileno(File), P, Left );
++			if( Got <= 0 )
++			{
++				fprintf( stderr, "[ps5-file] write failed at %d: rc %d errno %d\n", (int)Pos, (int)Got, (int)errno );
++				ArIsError = 1;
++				break;
++			}
++			P += Got;
++			Left -= (INT)Got;
++		}
++		BufferCount = 0;
++#else
+ 		if( BufferCount && fwrite( Buffer, 1, BufferCount, File )!=(size_t)BufferCount )
+ 		{
+ 			ArIsError = 1;
+ 			Error->Logf( LocalizeError("WriteFailed",TEXT("Core")) );
+ 		}
+ 		BufferCount = 0;
++#endif
+ 	}
+ private:
+ 	FILE*			File;
+@@ -406,14 +529,30 @@ FArchive* FFileManagerStd::CreateFileReader( const TCHAR* Filename, DWORD Flags,
+ 	std::error_code Ec;
+ 	// Fails for a directory too
+ 	uintmax_t Size = fs::file_size( Path, Ec );
++#ifdef UT_PS5
++	FILE* File = NULL;
++	if( !Ec )
++	{
++		std::lock_guard<std::mutex> Lock( GOpenReadersLock );
++		File = FArchiveFileReader::OpenEvicting( Path.c_str() );
++	}
++#else
+ 	FILE* File = Ec ? NULL : OpenNative( Path, "rb", 0 );
++#endif
+ 	if( !File )
+ 	{
++#ifdef UT_PS5
++		fprintf( stderr, "[ps5-file] open failed: %s (%s, errno %d)\n", Path.c_str(), Ec ? Ec.message().c_str() : "fopen", Ec ? Ec.value() : errno );
++#endif
+ 		if( Flags & FILEREAD_NoFail )
+ 			appErrorf( TEXT("Failed to read file: %s"), Filename );
+ 		return NULL;
+ 	}
++#ifdef UT_PS5
++	return new(TEXT("FileReader"))FArchiveFileReader( Filename, File, Error, (INT)Size, Path.string() );
++#else
+ 	return new(TEXT("FileReader"))FArchiveFileReader( Filename, File, Error, (INT)Size );
++#endif
+ 	unguard;
+ }
+ 
+diff --git a/Core/Src/UnAnsi.cpp b/Core/Src/UnAnsi.cpp
+index 043d4c8..6539060 100644
+--- a/Core/Src/UnAnsi.cpp
++++ b/Core/Src/UnAnsi.cpp
+@@ -31,7 +31,9 @@
+ #include <errno.h>
+ #include <time.h>
+ 
++#ifndef __FreeBSD__
+ #    include <malloc.h>
++#endif
+ #include <sys/types.h>
+ #include <sys/stat.h>
+ 
+diff --git a/Core/Src/UnMisc.cpp b/Core/Src/UnMisc.cpp
+index 3c6441c..e8ea7ab 100644
+--- a/Core/Src/UnMisc.cpp
++++ b/Core/Src/UnMisc.cpp
+@@ -2344,16 +2344,28 @@ void appExit()
+ 	debugf( NAME_Log, TEXT("FileManager: Reading %i GByte %i MByte %i KByte %i Bytes from HD took %f seconds (%f reading, %f seeking)."), GByte, MByte, KByte, Bytes, GFileManagerLoadingTime + GFileManagerSeekTime, GFileManagerLoadingTime, GFileManagerSeekTime );
+ 	debugf( NAME_Log, TEXT("FileManager: %f seconds spent with misc. duties"), GFileManagerMiscTime );
+ 
++#ifdef UT_PS5
++	#define PS5_EXIT_STEP(t) do { fprintf( stderr, "[ps5-exit] %s\n", t ); fflush( stderr ); } while(0)
++#else
++	#define PS5_EXIT_STEP(t) do {} while(0)
++#endif
++	PS5_EXIT_STEP("platform exit");
+ 	appPlatformExit();
++	PS5_EXIT_STEP("config exit");
+ 	if( GConfig )
+ 	{
+ 		GConfig->Exit();
++		PS5_EXIT_STEP("config delete");
+ 		delete GConfig;
+ 		GConfig = NULL;
+ 	}
++#ifndef UT_PS5
++	// The name table teardown crashes on the console, and the process is about to end anyway.
+ 	FName::StaticExit();
+ 	if( !GIsCriticalError )
+ 		GMalloc->DumpAllocs();
++#endif
++	PS5_EXIT_STEP("appExit done");
+ 
+ 	unguard;
+ }
+diff --git a/Core/Src/UnUnix.cpp b/Core/Src/UnUnix.cpp
+index 5f11b07..c8cd982 100644
+--- a/Core/Src/UnUnix.cpp
++++ b/Core/Src/UnUnix.cpp
+@@ -962,7 +962,7 @@ CORE_API void appRequestExit( UBOOL Force )
+ 	Shared libraries.
+ -----------------------------------------------------------------------------*/
+ 
+-#if __EMSCRIPTEN__
++#if __EMSCRIPTEN__ || defined(UT_PS5)
+ // Generated by the build from the list of linked modules.
+ extern "C" void* appLinkedPackage( const char* Symbol );
+ #endif
+@@ -990,7 +990,7 @@ void* appGetDllHandle( const TCHAR* Filename )
+ 	if( (Cur = appStrchr( Test, '.' )) != NULL )
+ 		*Cur = '\0';
+ 
+-#if __EMSCRIPTEN__
++#if __EMSCRIPTEN__ || defined(UT_PS5)
+ 	// dlsym needs a MAIN_MODULE build, and nothing can be loaded at runtime anyway.
+ 	return appLinkedPackage( appToAnsi(Test) );
+ #endif
+@@ -1348,7 +1348,9 @@ void appLaunchURL( const TCHAR* URL, const TCHAR* Parms, FString* Error )
+ 	// The browser outlives the game, it must not keep its sockets, log and audio device open.
+ 	posix_spawn_file_actions_t Actions;
+ 	posix_spawn_file_actions_init( &Actions );
++#ifndef UT_PS5
+ 	posix_spawn_file_actions_addclosefrom_np( &Actions, 3 );
++#endif
+ 	pid_t Pid;
+ 	UBOOL Failed = posix_spawnp( &Pid, Opener, &Actions, NULL, Argv, environ ) != 0;
+ 	posix_spawn_file_actions_destroy( &Actions );
+@@ -1374,7 +1376,11 @@ CORE_API FGuid appCreateGuid()
+ 
+ 	// Random like CoCreateGuid on Windows, callers use it for secrets too.
+ 	FGuid Result;
++#ifdef UT_PS5
++	arc4random_buf( &Result, sizeof(Result) );
++#else
+ 	verify( getentropy( &Result, sizeof(Result) )==0 );
++#endif
+ 	return Result;
+ 
+ 	unguard;
+@@ -1402,6 +1408,15 @@ CORE_API const TCHAR* appBaseDir()
+ 			*Slash = 0;
+ 		else
+ 			Dir[0] = 0;
++#endif
++#ifdef UT_PS5
++		if( const char* Env = getenv("UT2004_BASEDIR") )
++		{
++			strncpy( Dir, Env, sizeof(Dir)-1 );
++			if( size_t L = strlen(Dir) )
++				if( Dir[L-1]=='/' )
++					Dir[L-1] = 0;
++		}
+ #endif
+ 		if( !Dir[0] )
+ 			getcwd( Dir, sizeof(Dir) );
+@@ -1669,7 +1684,9 @@ void appPlatformExit()
+ 	// The new process must not keep this one's sockets, log and audio device open
+ 	posix_spawn_file_actions_t Actions;
+ 	posix_spawn_file_actions_init( &Actions );
++#ifndef UT_PS5
+ 	posix_spawn_file_actions_addclosefrom_np( &Actions, 3 );
++#endif
+ 	pid_t Pid;
+ 	if( INT Error = posix_spawn( &Pid, Exe, &Actions, NULL, Argv, environ ) )
+ 		fprintf( stderr, "Relaunching %s failed: %s\n", Exe, strerror(Error) );
+diff --git a/Engine/Src/KUtils.cpp b/Engine/Src/KUtils.cpp
+index a71f39f..35d7fd9 100644
+--- a/Engine/Src/KUtils.cpp
++++ b/Engine/Src/KUtils.cpp
+@@ -1345,6 +1345,9 @@ void KCalcModelSafeTimeSpheres(McdModelID model)
+ /* ************************* ASSET DB  *********************************** */
+ /* Create a MeFile and fill it from directory */
+ 
++#ifdef UT_PS5
++extern "C" const char* ut_ps5_game_dir(void);
++#endif
+ void MEAPI KCreateAssetDB(MeAssetDB** db, McdGeomMan** gm)
+ {
+     guard(KCreateAssetDB);
+@@ -1362,7 +1365,12 @@ void MEAPI KCreateAssetDB(MeAssetDB** db, McdGeomMan** gm)
+ 	// Hack for Steve to force a .KA path if one doesn't exist.  Mod authors take note
+ 	
+ 	TArray<FString> StevePaths;
++#ifdef UT_PS5
++	// The console has no working directory next to the game, so the relative path found no asset and the ragdolls never started.
++	new(StevePaths)FString( FString(appFromUtf8(ut_ps5_game_dir())) + TEXT("/KarmaData/*.ka") );
++#else
+ 	new(StevePaths)FString( TEXT("../KarmaData/*.ka") );
++#endif
+ 	if ( appStrlen(GModName)>0 )
+ 	{
+ 		int k = StevePaths.AddZeroed();
+diff --git a/Engine/Src/UnCacheManager.cpp b/Engine/Src/UnCacheManager.cpp
+index 660b58c..3084f5f 100644
+--- a/Engine/Src/UnCacheManager.cpp
++++ b/Engine/Src/UnCacheManager.cpp
+@@ -669,6 +669,9 @@ void UCacheManager::InitCache( const TCHAR* CacheKey )
+ // it is culled from the list of packages that were found when the Tracker was initialized
+ // This is where I determine which packages are new, and which packages no longer exist
+ 
++#ifdef UT_PS5
++	fprintf(stderr,"[ps5-cache] parsing cache files\n");
++#endif
+ 	Time = appSeconds();
+ 	ParseCacheFiles( CacheKey );
+ 	debugf(NAME_RecordCache, TEXT("Parsing took %f ms"), (appSeconds() - Time) * 1000);
+@@ -676,11 +679,20 @@ void UCacheManager::InitCache( const TCHAR* CacheKey )
+ // If any newly found cache entries were found while parsing, save those lines to .ucl files for fast retrieval
+ 
+ 	Time = appSeconds();
++#ifdef UT_PS5
++	fprintf(stderr,"[ps5-cache] saving new packages\n");
++#endif
+ 	SaveNewPackages( Tracker, FileManager, CacheKey );
++#ifdef UT_PS5
++	fprintf(stderr,"[ps5-cache] saved, integrating\n");
++#endif
+ 	debugf(NAME_RecordCache, TEXT("Saving took %f ms"), (appSeconds() - Time) * 1000);
+ 
+ // Now add any newly created cache entries to the game.
+ 	IntegrateNewPackages( CacheKey );
++#ifdef UT_PS5
++	fprintf(stderr,"[ps5-cache] cache ready\n");
++#endif
+ 	unguard;
+ }
+ 
+@@ -909,6 +921,9 @@ void UCacheManager::SaveNewPackages( FCacheTracker* InTracker, FCacheFileManager
+ 	FileManager = InFileManager;
+ 
+ 	TArray<FString> NewMaps, NewItems, Result;
++#ifdef UT_PS5
++	fprintf(stderr,"[ps5-cache] collecting new items\n");
++#endif
+ 
+ 	// If we are loading a specific cache group
+ 	if ( CacheKey )
+@@ -947,10 +962,16 @@ void UCacheManager::SaveNewPackages( FCacheTracker* InTracker, FCacheFileManager
+ 	}
+ 	unguard;
+ 
++#ifdef UT_PS5
++	fprintf(stderr,"[ps5-cache] maps done\n");
++#endif
+ 	guard(NewItems);
+ 
+ 	if ( NewItems.Num() )
+ 	{
++#ifdef UT_PS5
++		fprintf(stderr,"[ps5-cache] %d new packages\n",(int)NewItems.Num());
++#endif
+ 		for ( INT i = 0; i <NewItems.Num(); i++ )
+ 		{
+ 			if ( IsDefaultPackage(*NewItems(i)) && !DestFile)
+@@ -967,6 +988,9 @@ void UCacheManager::SaveNewPackages( FCacheTracker* InTracker, FCacheFileManager
+ 
+ 	unguard;
+ 
++#ifdef UT_PS5
++	fprintf(stderr,"[ps5-cache] packages done\n");
++#endif
+ 	for ( INT i = 0; i < Result.Num(); i++ )
+ 	{
+ 		FString Left, Right;
+@@ -974,8 +998,14 @@ void UCacheManager::SaveNewPackages( FCacheTracker* InTracker, FCacheFileManager
+ 		StripBraces( Right );
+ 		Tracker->PostNewCache( Left, Right );
+ 	}
+-
++#ifdef UT_PS5
++	fprintf(stderr,"[ps5-cache] posted\n");
++#endif
+ 	FileManager->Close();
++#ifdef UT_PS5
++	fprintf(stderr,"[ps5-cache] file manager closed\n");
++#endif
++
+ 	FileManager = OldFileManager;
+ 	Tracker = OldTracker;
+ 
+@@ -2684,11 +2714,25 @@ void FCacheFileManager::FCacheFile::SaveData()
+ 
+ 
+ 	FString Output;
++#ifdef UT_PS5
++	fprintf(stderr,"[ps5-cache] saving %s: %d lines\n", TCHAR_TO_ANSI(*FullFileName), (int)Num());
++#endif
+ 
+ 	bReverseSort=false;
+ 	Sort( (FString*)Data, Num() );
++#ifdef UT_PS5
++	fprintf(stderr,"[ps5-cache] sorted\n");
++#endif
+ 	if ( CreateString( Output ) )
++	{
++#ifdef UT_PS5
++	fprintf(stderr,"[ps5-cache] string built, %d chars\n", (int)Output.Len());
++#endif
+ 		appSaveStringToFile( Output, *FullFileName, GFileManager );
++#ifdef UT_PS5
++	fprintf(stderr,"[ps5-cache] written\n");
++#endif
++	}
+ 
+ 	Dirty = 0;
+ 	unguard;
+diff --git a/Engine/Src/UnDownload.cpp b/Engine/Src/UnDownload.cpp
+index 881bd51..4bdd473 100644
+--- a/Engine/Src/UnDownload.cpp
++++ b/Engine/Src/UnDownload.cpp
+@@ -135,6 +135,13 @@ static FString FormatSize( INT Bytes, FLOAT Scale, UBOOL Decimal )
+ void UDownload::ShowProgress( INT Received )
+ {
+ 	guard(UDownload::ShowProgress);
++#if defined(UT_PS5)
++	// Called for every packet; a few times a second is all the screen needs.
++	static DOUBLE LastShown = 0;
++	if( Received>0 && Received<Info->DownloadSize && appSeconds()-LastShown<0.2 )
++		return;
++	LastShown = appSeconds();
++#endif
+ 	// Decimal units, as phones and desktops show them. Both numbers take the unit of the total so the line holds still.
+ 	INT Total = Info->DownloadSize;
+ 	// Compressed channel data can run a little over the package size.
+@@ -161,6 +168,12 @@ void UDownload::DownloadError( const TCHAR* InError )
+ void UDownload::DownloadDone()
+ {
+ 	guard(UDownload::DownloadDone);
++#if defined(UT_PS5)
++	#define PS5_STEP(what) fprintf( stderr, "[ps5-net] download: %s (%d received, %d expected, error '%s')\n", what, (int)Transfered, (int)ExpectedSize, appToAnsi(Error) )
++#else
++	#define PS5_STEP(what)
++#endif
++	PS5_STEP( "transfer ended" );
+ 	if( RecvFileAr )
+ 	{
+ 		delete RecvFileAr;
+@@ -199,6 +212,7 @@ void UDownload::DownloadDone()
+ 			if( GFileManager->Copy( TempFilename, CFilename, 1, 1, 0, FILECOPY_Decompress, NULL ) != COPY_OK )
+ 				DownloadError( LocalizeError(TEXT("NetSize"),TEXT("Engine")) );
+ 			GFileManager->Delete( CFilenameWithExt );
++			PS5_STEP( "unpacked" );
+ 		}
+ 		if( !*Error && GFileManager->FileSize(TempFilename)!=ExpectedSize )
+ 			DownloadError( LocalizeError(TEXT("NetSize"),TEXT("Engine")) );
+@@ -211,6 +225,7 @@ void UDownload::DownloadDone()
+ 			DownloadError( *FString::Printf( LocalizeError(TEXT("PackageVersion"),TEXT("Core")),Info->Parent->GetName()) );
+ 		if( !*Error && !GFileManager->Move( Dest, TempFilename ) )
+ 			DownloadError( LocalizeError(TEXT("NetMove"),TEXT("Engine")) );
++		PS5_STEP( "checked and moved into the cache" );
+ 		if( *Error )
+ 		{
+ 			if( *TempFilename )
+@@ -232,6 +247,8 @@ void UDownload::DownloadDone()
+ 			Connection->Driver->Notify->NotifyReceivedFile( Connection, PackageIndex, Error, 0, AttemptNumber );
+ 		}
+ 	}
++	PS5_STEP( "done" );
++	#undef PS5_STEP
+ 	unguard;
+ }
+ void UDownload::Destroy()
+diff --git a/Engine/Src/UnGame.cpp b/Engine/Src/UnGame.cpp
+index 159e876..6b7f692 100644
+--- a/Engine/Src/UnGame.cpp
++++ b/Engine/Src/UnGame.cpp
+@@ -12,6 +12,18 @@
+ 
+ #include "xForceFeedback.h" // jdf
+ #include "UnNicknameWords.h"
++#ifdef UT_PS5
++#include <time.h>
++#include <sys/resource.h>
++#include "Ps5Cost.h"
++#endif
++#ifdef UT_PS5
++// Time spent per phase of the render path, reported with the slow ticks.
++static DOUBLE GPs5Lock=0, GPs5Audio=0, GPs5Scene=0, GPs5Flush=0, GPs5Present=0, GPs5Draw=0;
++#define PS5_T(v,expr) do{ DOUBLE _t=appSeconds(); expr; v+=(appSeconds()-_t)*1000.0; }while(0)
++#else
++#define PS5_T(v,expr) expr
++#endif
+ 
+ /*-----------------------------------------------------------------------------
+ 	Object class implementation.
+@@ -2897,6 +2909,98 @@ ULevel* UGameEngine::LoadMap( const FURL& URL, UPendingLevel* Pending, const TMa
+ //
+ // Draw a global view.
+ //
++#ifdef UT_PS5
++// L3 + R3 held on the pad toggles this (ps5_io.cpp): frame rate, frame time and a graph of the last frames, drawn from plain tiles.
++extern "C" volatile int ut_ps5_overlay;
++static void Ps5DrawOverlay( UViewport* Viewport, FRenderInterface* RI )
++{
++	static DOUBLE LastTime = 0.0;
++	static FLOAT History[120];
++	static INT HistoryPos = 0;
++	DOUBLE Now = appSeconds();
++	if( LastTime > 0.0 )
++	{
++		FLOAT Ms = (FLOAT)((Now - LastTime) * 1000.0);
++		History[HistoryPos] = Ms;
++		HistoryPos = (HistoryPos + 1) % 120;
++	}
++	LastTime = Now;
++	if( !ut_ps5_overlay )
++		return;
++
++	static FSolidColorTexture WhiteTexture(FColor(255,255,255,255));
++	DECLARE_STATIC_UOBJECT( UProxyBitmapMaterial, WhiteMaterial, { WhiteMaterial->SetTextureInterface(&WhiteTexture); } );
++	DECLARE_STATIC_UOBJECT( UFinalBlend, Blend, { Blend->FrameBufferBlending = FB_AlphaBlend; Blend->Material = WhiteMaterial; Blend->ZWrite = 0; Blend->ZTest = 0; } );
++
++	const FLOAT S = Viewport->SizeY / 1080.f;
++	FCanvasUtil Canvas( &Viewport->RenderTarget, RI );
++	#define OVL_RECT(x1,y1,x2,y2,c) Canvas.DrawTile( (x1),(y1),(x2),(y2),0,0,0,0,0,Blend,(c) )
++
++	// Averages over the last 30 frames, the newest frame time.
++	FLOAT Sum = 0.f; INT N = 0;
++	for( INT i=1; i<=30; i++ ) { FLOAT V = History[(HistoryPos + 120 - i) % 120]; if( V > 0.f ) { Sum += V; N++; } }
++	FLOAT Avg = N ? Sum / N : 16.7f;
++	FLOAT Last = History[(HistoryPos + 119) % 120];
++	INT Fps = appRound( 1000.f / Max(Avg, 0.1f) );
++
++	const FLOAT X0 = 24.f * S, Y0 = 24.f * S, W = 372.f * S, H = 168.f * S;
++	OVL_RECT( X0, Y0, X0 + W, Y0 + H, FColor(0,0,0,170) );
++
++	// Seven segment digits: a (top), b (upper right), c (lower right), d (bottom), e (lower left), f (upper left), g (middle).
++	static const BYTE Seg[10] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F };
++	struct FDraw
++	{
++		static FLOAT Digit( FCanvasUtil& C, UMaterial* M, FLOAT X, FLOAT Y, FLOAT S, INT D, FColor Col )
++		{
++			const FLOAT DW = 18.f * S, DH = 32.f * S, T = 4.f * S;
++			BYTE Bits = Seg[Clamp(D,0,9)];
++			if( Bits & 0x01 ) C.DrawTile( X, Y, X+DW, Y+T, 0,0,0,0,0,M,Col );
++			if( Bits & 0x02 ) C.DrawTile( X+DW-T, Y, X+DW, Y+DH/2, 0,0,0,0,0,M,Col );
++			if( Bits & 0x04 ) C.DrawTile( X+DW-T, Y+DH/2, X+DW, Y+DH, 0,0,0,0,0,M,Col );
++			if( Bits & 0x08 ) C.DrawTile( X, Y+DH-T, X+DW, Y+DH, 0,0,0,0,0,M,Col );
++			if( Bits & 0x10 ) C.DrawTile( X, Y+DH/2, X+T, Y+DH, 0,0,0,0,0,M,Col );
++			if( Bits & 0x20 ) C.DrawTile( X, Y, X+T, Y+DH/2, 0,0,0,0,0,M,Col );
++			if( Bits & 0x40 ) C.DrawTile( X, Y+DH/2-T/2, X+DW, Y+DH/2+T/2, 0,0,0,0,0,M,Col );
++			return X + DW + 8.f*S;
++		}
++	};
++	FColor FpsColor = Fps >= 55 ? FColor(90,255,90,255) : Fps >= 30 ? FColor(255,220,60,255) : FColor(255,80,80,255);
++
++	// Left: frames per second (two or three digits). Right: the last frame time in ms with one decimal.
++	FLOAT X = X0 + 14.f*S, Y = Y0 + 12.f*S;
++	INT Hundreds = Fps / 100, Tens = (Fps / 10) % 10, Ones = Fps % 10;
++	if( Hundreds ) X = FDraw::Digit( Canvas, WhiteMaterial, X, Y, S, Hundreds, FpsColor ); else X += 26.f*S;
++	X = FDraw::Digit( Canvas, WhiteMaterial, X, Y, S, Tens, FpsColor );
++	X = FDraw::Digit( Canvas, WhiteMaterial, X, Y, S, Ones, FpsColor );
++	// "fps" marker: a small tile to the right, to tell the two readings apart.
++	OVL_RECT( X, Y + 26.f*S, X + 10.f*S, Y + 32.f*S, FpsColor );
++	X = X0 + 190.f*S;
++	INT Tenths = appRound( Last * 10.f );
++	if( Tenths > 9999 ) Tenths = 9999;
++	FColor MsColor = Last <= 17.5f ? FColor(90,255,90,255) : Last <= 34.f ? FColor(255,220,60,255) : FColor(255,80,80,255);
++	if( Tenths >= 1000 ) X = FDraw::Digit( Canvas, WhiteMaterial, X, Y, S, Tenths / 1000, MsColor ); else X += 26.f*S;
++	X = FDraw::Digit( Canvas, WhiteMaterial, X, Y, S, (Tenths / 100) % 10, MsColor );
++	X = FDraw::Digit( Canvas, WhiteMaterial, X, Y, S, (Tenths / 10) % 10, MsColor );
++	OVL_RECT( X - 4.f*S, Y + 28.f*S, X, Y + 32.f*S, MsColor );	// decimal point
++	X += 6.f*S;
++	FDraw::Digit( Canvas, WhiteMaterial, X, Y, S, Tenths % 10, MsColor );
++
++	// Graph: one bar per frame, oldest left, 0 to 50 ms high; lines at 60 fps (16.7 ms) and 30 fps (33.3 ms).
++	const FLOAT GX = X0 + 6.f*S, GY1 = Y0 + H - 8.f*S, GH = 90.f*S, BarW = 3.f*S;
++	for( INT i=0; i<120; i++ )
++	{
++		FLOAT V = History[(HistoryPos + i) % 120];
++		if( V <= 0.f ) continue;
++		FLOAT BH = Min( V, 50.f ) / 50.f * GH;
++		FColor C = V <= 17.5f ? FColor(90,255,90,255) : V <= 34.f ? FColor(255,220,60,255) : FColor(255,80,80,255);
++		OVL_RECT( GX + i * BarW, GY1 - BH, GX + (i+1) * BarW - 0.5f*S, GY1, C );
++	}
++	OVL_RECT( GX, GY1 - 16.7f/50.f*GH - 0.5f*S, GX + 120*BarW, GY1 - 16.7f/50.f*GH + 0.5f*S, FColor(255,255,255,200) );
++	OVL_RECT( GX, GY1 - 33.3f/50.f*GH - 0.5f*S, GX + 120*BarW, GY1 - 33.3f/50.f*GH + 0.5f*S, FColor(255,255,255,120) );
++	#undef OVL_RECT
++}
++#endif
++
+ void UGameEngine::Draw( UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* HitSize )
+ {
+ 	guard(UGameEngine::Draw);
+@@ -3077,17 +3181,17 @@ void UGameEngine::Draw( UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* Hit
+ 			if( Viewport->Actor->bCustomListener )
+ 			{
+ 				FPlayerSceneNode ListenerSceneNode(Viewport,&Viewport->RenderTarget,CameraActor,Viewport->Actor->ListenerLocation,Viewport->Actor->ListenerRotation,Viewport->Actor->FovAngle);
+-				Audio->Update(&ListenerSceneNode);
++				PS5_T(GPs5Audio, Audio->Update(&ListenerSceneNode));
+ 			}
+ 			else
+-				Audio->Update(&SceneNode);
++				PS5_T(GPs5Audio, Audio->Update(&SceneNode));
+ 			unclock(GStats.DWORDStats(GEngineStats.STATS_Game_AudioTickCycles));
+ 		}
+ 
+-		SceneNode.Render(Viewport->RI);
++		PS5_T(GPs5Scene, SceneNode.Render(Viewport->RI));
+ 
+ 		if ( Viewport->Canvas->pCanvasUtil )
+-            Viewport->Canvas->pCanvasUtil->Flush();
++            PS5_T(GPs5Flush, Viewport->Canvas->pCanvasUtil->Flush());
+ 
+ 		Viewport->Precaching = 1;
+ 
+@@ -3135,12 +3239,15 @@ void UGameEngine::Draw( UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* Hit
+ 		Viewport->Precaching = 0;
+ 
+ 		Viewport->LodSceneNode = NULL;
++#ifdef UT_PS5
++		Ps5DrawOverlay( Viewport, Viewport->RI );
++#endif
+ 		Viewport->Unlock();
+ 		Viewport->PendingFrame = Blit ? 1 : 0;
+ 
+ 		// Presented right away, not at the start of the next frame, so the next tick does not delay it.
+ 		if( Viewport->PendingFrame && !bNoPresent )
+-			Viewport->Present();
++			PS5_T(GPs5Present, Viewport->Present());
+ 	}
+ 
+ 	Viewport->Actor->Level->LevelAction = SavedAction;
+@@ -3463,8 +3570,69 @@ int UGameEngine::PackageRevisionLevel()
+ //
+ // Update everything.
+ //
++#ifdef UT_PS5
++// Where a frame goes on the console: the level tick (script, physics, animation), the client tick (menus, audio, render), the rest.
++extern "C" void ut_ps5_prof_dump(void);
++extern "C" void ut_ps5_prof_start(void);
++extern "C" double ut_ps5_mal[5];
++extern double GPs5R[24];
++extern "C" void ut_ps5_prof_reset(void);
++struct FPs5Phase
++{
++	DOUBLE Total, Level, Client; INT Frames;
++	DOUBLE WorstTotal, WorstLevel, WorstClient;
++	DOUBLE ScriptSec;
++};
++static FPs5Phase GPs5Phase = {};
++#define PS5_NOW() appSeconds()
++#endif
+ void UGameEngine::Tick( FLOAT DeltaSeconds )
+ {
++#ifdef UT_PS5
++	ut_ps5_prof_reset();
++	timespec Ps5Cpu0; clock_gettime(CLOCK_THREAD_CPUTIME_ID,&Ps5Cpu0);
++	rusage Ps5Ru0; getrusage(RUSAGE_THREAD,&Ps5Ru0);
++	memset(GPs5R,0,sizeof(double)*24); GPs5Lock=GPs5Audio=GPs5Scene=GPs5Flush=GPs5Present=0; memset(ut_ps5_mal,0,sizeof(double)*5);
++	const DOUBLE Ps5T0 = PS5_NOW(); DOUBLE Ps5LevelMs = 0, Ps5ClientMs = 0;
++	struct FPs5Report
++	{
++		DOUBLE T0, *Level, *Client; timespec Cpu0; rusage Ru0;
++		~FPs5Report()
++		{
++			DOUBLE Total = (PS5_NOW() - T0) * 1000.0;
++			FPs5Phase& P = GPs5Phase;
++			P.Total += Total; P.Level += *Level; P.Client += *Client; P.Frames++;
++			if( Total > P.WorstTotal ) P.WorstTotal = Total;
++			if( *Level > P.WorstLevel ) P.WorstLevel = *Level;
++			if( *Client > P.WorstClient ) P.WorstClient = *Client;
++			P.ScriptSec += GScriptCycles * GSecondsPerCycle;
++			if( Total > 45.0 )
++			{
++
++					fprintf( stderr, "[ps5-engine] render phases ms: actors+lights %.0f, setup %.0f, bsp walk %.0f, children+terrain %.0f, bsp draw %.0f, actors %.0f, static meshes %.0f, foliage %.0f, projectors %.0f, translucent %.0f, terrain deco %.0f, deferred %.0f, coronas %.0f\n", GPs5R[0],GPs5R[1],GPs5R[2],GPs5R[3],GPs5R[4],GPs5R[5],GPs5R[6],GPs5R[7],GPs5R[8],GPs5R[9],GPs5R[10],GPs5R[11],GPs5R[12] );
++					fprintf( stderr, "[ps5-engine] decorations: distance pass %.0f ms, draw pass %.0f ms, %.0f scanned in %.0f sector layers, %.0f drawn\n", GPs5R[13], GPs5R[14], GPs5R[15], GPs5R[17], GPs5R[16] );
++					fprintf( stderr, "[ps5-engine] deco draw pass split: SetMaterial %.0f ms, transform+color %.0f ms, DrawPrimitive %.0f ms (worst single %.1f ms)\n", GPs5R[18], GPs5R[20], GPs5R[19], GPs5R[21] );
++					{ timespec C1; clock_gettime(CLOCK_THREAD_CPUTIME_ID,&C1); rusage R1; getrusage(RUSAGE_THREAD,&R1);
++					fprintf( stderr, "[ps5-engine] thread: cpu %.0f ms of %.0f, voluntary switches %ld, involuntary %ld, minor faults %ld, major faults %ld\n",
++						(C1.tv_sec-Cpu0.tv_sec)*1000.0+(C1.tv_nsec-Cpu0.tv_nsec)/1e6, Total, (long)(R1.ru_nvcsw-Ru0.ru_nvcsw), (long)(R1.ru_nivcsw-Ru0.ru_nivcsw), (long)(R1.ru_minflt-Ru0.ru_minflt), (long)(R1.ru_majflt-Ru0.ru_majflt) ); }
++				fprintf( stderr, "[ps5-engine] slow tick %.0f ms: level %.0f, client %.0f, script %.0f | audio %.0f scene %.0f flush %.0f present %.0f | malloc %.0f realloc %.0f free %.0f worst %.1f calls %.0f\n", Total, *Level, *Client, GScriptCycles * GSecondsPerCycle * 1000.0, GPs5Audio, GPs5Scene, GPs5Flush, GPs5Present, ut_ps5_mal[0], ut_ps5_mal[1], ut_ps5_mal[2], ut_ps5_mal[3], ut_ps5_mal[4] );
++			}
++			{
++				static const char* Phase[13] = { "actors+lights", "setup", "bsp walk", "children+terrain", "bsp draw", "solid actors", "static meshes",
++					"foliage+projectors", "translucent", "foliage2", "terrain deco", "particles(deferred)", "coronas" };
++				extern ENGINE_API double GPs5R[24];
++				for( INT i=0; i<13; i++ )
++					ut_ps5_cost( "phase", Phase[i], GPs5R[i] );
++			}
++			if( P.Frames >= 300 )
++			{
++				ut_ps5_cost_report( P.Frames );
++				fprintf( stderr, "[ps5-engine] per tick: %.1f ms, level %.1f (worst %.0f), client %.1f (worst %.0f), script %.1f, worst tick %.0f\n", P.Total/P.Frames, P.Level/P.Frames, P.WorstLevel, P.Client/P.Frames, P.WorstClient, P.ScriptSec*1000.0/P.Frames, P.WorstTotal );
++				memset( &P, 0, sizeof(P) );
++			}
++		}
++	} Ps5Report = { Ps5T0, &Ps5LevelMs, &Ps5ClientMs, Ps5Cpu0, Ps5Ru0 };
++#endif
+ 	guard(UGameEngine::Tick);
+ 	INT LocalTickCycles=0;
+ 	clock(LocalTickCycles);
+@@ -3527,7 +3695,13 @@ void UGameEngine::Tick( FLOAT DeltaSeconds )
+ 	if( GLevel )
+ 	{
+ 		// tick the level
++#ifdef UT_PS5
++		const DOUBLE Ps5L0 = PS5_NOW();
++#endif
+ 		GLevel->Tick( LEVELTICK_All, DeltaSeconds );
++#ifdef UT_PS5
++		Ps5LevelMs = (PS5_NOW() - Ps5L0) * 1000.0;
++#endif
+ 	}
+ 
+ 	guard(TickEntry);
+@@ -3712,7 +3886,13 @@ void UGameEngine::Tick( FLOAT DeltaSeconds )
+ 	if( Client )
+ 	{
+ 		clock(LocalClientCycles);
++#ifdef UT_PS5
++		const DOUBLE Ps5C0 = PS5_NOW();
++#endif
+ 		Client->Tick();
++#ifdef UT_PS5
++		Ps5ClientMs = (PS5_NOW() - Ps5C0) * 1000.0;
++#endif
+ 		unclock(LocalClientCycles);
+ 	}
+ 	ClientCycles=LocalClientCycles;
+diff --git a/Engine/Src/UnLevTic.cpp b/Engine/Src/UnLevTic.cpp
+index c8f6dd2..5a20b01 100644
+--- a/Engine/Src/UnLevTic.cpp
++++ b/Engine/Src/UnLevTic.cpp
+@@ -9,6 +9,7 @@
+ #include "EnginePrivate.h"
+ #include "UnNet.h"
+ #include "UnPath.h"
++#include "Ps5Cost.h"
+ /*-----------------------------------------------------------------------------
+ 	Helper classes.
+ -----------------------------------------------------------------------------*/
+@@ -1603,7 +1604,9 @@ void ULevel::Tick( ELevelTick TickType, FLOAT DeltaSeconds )
+ 		{
+ 			if( Actors( iActor ) && !Actors(iActor)->bDeleteMe )
+ 			{
++				{ PS5_CLASS_COST( Ps5Tick, "tick", Actors( iActor ) );
+ 				Updated += Actors( iActor )->Tick(DeltaSeconds,TickType);
++				}
+ 			}
+ 		}
+ 
+@@ -1617,7 +1620,9 @@ void ULevel::Tick( ELevelTick TickType, FLOAT DeltaSeconds )
+ 			{
+ 				if( Link->Actor->bTicked!=(DWORD)Ticked && !Link->Actor->bDeleteMe )
+ 				{
++					{ PS5_CLASS_COST( Ps5Tick, "tick", Link->Actor );
+ 					Updated += Link->Actor->Tick( DeltaSeconds, TickType );
++					}
+ 				}
+ 			}
+ 		}
+@@ -1647,7 +1652,9 @@ void ULevel::Tick( ELevelTick TickType, FLOAT DeltaSeconds )
+ 			else if( Actors(iActor) )
+ 			{
+ 				if ( Actors(iActor)->bAlwaysTick && !Actors(iActor)->bDeleteMe )
++					{ PS5_CLASS_COST( Ps5Tick, "tick", Actors(iActor) );
+ 					Actors(iActor)->Tick(DeltaSeconds,TickType);
++					}
+ 				else
+ 					Actors(iActor)->bTicked = (DWORD)Ticked;
+ 			}
+@@ -1661,7 +1668,9 @@ void ULevel::Tick( ELevelTick TickType, FLOAT DeltaSeconds )
+ 				if( Link->Actor->bTicked!=(DWORD)Ticked && !Link->Actor->bDeleteMe )
+ 				{
+ 					if ( Link->Actor->bAlwaysTick )
++						{ PS5_CLASS_COST( Ps5Tick, "tick", Link->Actor );
+ 						Updated += Link->Actor->Tick( DeltaSeconds, TickType );
++						}
+ 					else
+ 						Link->Actor->bTicked = (DWORD)Ticked;
+ 				}
+diff --git a/Engine/Src/UnParticleSystem.cpp b/Engine/Src/UnParticleSystem.cpp
+index edf874c..2d67202 100644
+--- a/Engine/Src/UnParticleSystem.cpp
++++ b/Engine/Src/UnParticleSystem.cpp
+@@ -9,6 +9,7 @@
+ =============================================================================*/
+ 
+ #include "EnginePrivate.h"
++#include "Ps5Cost.h"
+ 
+ /*-----------------------------------------------------------------------------
+ 	AEmitter.
+@@ -410,7 +411,10 @@ void AEmitter::Render(FDynamicActor* DynActor,FLevelSceneNode* SceneNode,TList<F
+ 		Emitters(i)->Owner = this;
+ 		RI->PushState();
+ 		if ( !Emitters(i)->Disabled && (SceneNode->Viewport->Actor->ShowFlags & SHOW_Particles))
++		{
++			PS5_CLASS_COST( Ps5Emit, "emitter", Emitters(i) );
+ 			RenderedParticles += Emitters(i)->RenderParticles( DynActor, SceneNode, Lights, RI );
++		}
+ 		RI->PopState();
+ 	}
+ 
+diff --git a/Engine/Src/UnRenderVisibility.cpp b/Engine/Src/UnRenderVisibility.cpp
+index 7978180..c0f3760 100644
+--- a/Engine/Src/UnRenderVisibility.cpp
++++ b/Engine/Src/UnRenderVisibility.cpp
+@@ -9,6 +9,7 @@
+ #include "EnginePrivate.h"
+ #include "UnFoliage.h"
+ #include "UnRenderPrivate.h"
++#include "Ps5Cost.h"
+ 
+ //
+ //	Current global visibility tag.  Incremented for every scene node.
+@@ -663,6 +664,7 @@ DWORD GConsideredTag = 0;
+ static void RenderActor(FRenderState& RenderState,FDynamicActor* DynamicActor)
+ {
+ 	AActor*							RenderActor = DynamicActor->Actor;
++	PS5_CLASS_COST( Ps5Draw, "draw", RenderActor );
+ 	TList<FDynamicLight*>*			ActorLights = NULL;
+ 	TList<FProjectorRenderInfo*>*	ActorProjectors = NULL;
+ 
+@@ -1439,8 +1441,21 @@ static INT						RootNumDynamicLights,
+ extern TLIPSincTalkerList GLIPSincTalkerList;
+ #endif
+ 
++#ifdef UT_PS5
++#include <time.h>
++// Time spent in each phase of RenderLevel (ms), printed with the slow ticks.
++double GPs5R[24];
++static double Ps5Mark;
++static inline double Ps5Now() { timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return t.tv_sec*1000.0 + t.tv_nsec/1e6; }
++#define PS5_MARK(i) do{ double _n=Ps5Now(); GPs5R[i]+=_n-Ps5Mark; Ps5Mark=_n; }while(0)
++#define PS5_MARK_START() (Ps5Mark=Ps5Now())
++#else
++#define PS5_MARK(i)
++#define PS5_MARK_START()
++#endif
+ void RenderLevel(FLevelSceneNode* SceneNode,FRenderInterface* RI)
+ {
++	PS5_MARK_START();
+ 	guard(RenderLevel);
+ 
+ 	ULevel*	Level = SceneNode->Level;
+@@ -1631,6 +1646,7 @@ void RenderLevel(FLevelSceneNode* SceneNode,FRenderInterface* RI)
+ 		NumDynamicProjectors = RootNumDynamicProjectors;
+ 	}
+ 
++	PS5_MARK(0);
+ 	// Initialize rendering variables.
+ 
+ 	RenderState.LeafLights		= NewZeroed<FDynamicLight**>(GSceneMem,Model->Leaves.Num());
+@@ -1690,6 +1706,7 @@ void RenderLevel(FLevelSceneNode* SceneNode,FRenderInterface* RI)
+ 		RI->Clear( 1, ViewZoneInfo->DistanceFogColor, 0, 0, 0 );
+ 
+ 	GStats.DWORDStats( GEngineStats.STATS_Visibility_SetupCycles ) += (appCycles() - SetupStartTime);
++	PS5_MARK(1);
+ 
+ 	// Traverse the BSP tree.
+ 
+@@ -1926,6 +1943,7 @@ void RenderLevel(FLevelSceneNode* SceneNode,FRenderInterface* RI)
+ 	}
+ 
+ 	GStats.DWORDStats( GEngineStats.STATS_Visibility_TraverseCycles ) += (appCycles() - TraverseStartTime);
++	PS5_MARK(2);
+ 
+ 
+ 	// Child scene nodes go first, the level then draws over them with fresh depth.
+@@ -1976,6 +1994,7 @@ void RenderLevel(FLevelSceneNode* SceneNode,FRenderInterface* RI)
+ 		GStats.DWORDStats( GEngineStats.STATS_Terrain_RenderCycles ) += (appCycles() - TerrainStartTime);
+ 	}
+ 
++	PS5_MARK(3);
+ 	// Render solid BSP sufaces.
+ 	RI->PushState();
+ 	RI->SetTransform(TT_LocalToWorld,FMatrix::Identity);
+@@ -1983,16 +2002,25 @@ void RenderLevel(FLevelSceneNode* SceneNode,FRenderInterface* RI)
+ 	for(TList<INT>* SectionList = RenderState.SectionDrawList;SectionList;SectionList = SectionList->Next)
+ 		RenderState.BspDrawLists[SectionList->Element]->Render(RenderState.SceneNode,RI);
+ 
++	PS5_MARK(4);
+ 	// Render solid actors.
+ 	for(TList<FDynamicActor*>* ActorDrawList = RenderState.ActorDrawList;ActorDrawList;ActorDrawList = ActorDrawList->Next)
+ 		RenderActor(RenderState,ActorDrawList->Element);
+ 
++	PS5_MARK(5);
+ 	RenderState.StaticMeshBatchList.Render(SceneNode,RI);
++	PS5_MARK(6);
+ 	FFoliage::RenderActors(RenderState.FoliageActors,SceneNode,RI);
+ 
+ 	if(!SceneNode->Viewport->HitTesting)
+ 		for(TList<FProjectorRenderBatch*>* ProjectorBatchList = GProjectorBatchList;ProjectorBatchList;ProjectorBatchList = ProjectorBatchList->Next)
+-			ProjectorBatchList->Element->Render(SceneNode,RI);
++			{
++#ifdef UT_PS5
++				FPs5Cost Ps5Projector( "draw", "(projectors)" );
++#endif
++				ProjectorBatchList->Element->Render(SceneNode,RI);
++			}
++	PS5_MARK(7);
+ 
+ 	GProjectorBatchList = NULL;
+ 
+@@ -2034,16 +2062,23 @@ void RenderLevel(FLevelSceneNode* SceneNode,FRenderInterface* RI)
+ 
+ 		if(!SceneNode->Viewport->HitTesting)
+ 			for(TList<FProjectorRenderBatch*>* ProjectorBatchList = GProjectorBatchList;ProjectorBatchList;ProjectorBatchList = ProjectorBatchList->Next)
++				{
++#ifdef UT_PS5
++				FPs5Cost Ps5Projector( "draw", "(projectors)" );
++#endif
+ 				ProjectorBatchList->Element->Render(SceneNode,RI);
++			}
+ 
+ 		GProjectorBatchList = NULL;
+ 	}
+ 
++	PS5_MARK(8);
+ 	GProjectorBatchList = SavedGProjectorBatchList;
+ 
+ 	// The retail plants are translucent, so some only turn up in the pass above.
+ 	FFoliage::RenderActors(RenderState.FoliageActors,SceneNode,RI);
+ 
++	PS5_MARK(9);
+ 	// Render terrain decorations.
+ 	if( SceneNode->Viewport->Actor->ShowFlags & SHOW_Terrain )
+ 	{
+@@ -2076,11 +2111,13 @@ void RenderLevel(FLevelSceneNode* SceneNode,FRenderInterface* RI)
+ 		GStats.DWORDStats( GEngineStats.STATS_DecoLayer_RenderCycles ) += (appCycles() - TerrainDecoStartTime);
+ 	}
+ 
++	PS5_MARK(10);
+     // sjs ---
+     for( int i=0; i<deferredActors.Num(); i++ )
+         RenderActor(RenderState,deferredActors(i));
+     // --- sjs
+ 
++	PS5_MARK(11);
+ 	// Render coronas.
+ 	if( !SceneNode->Parent && (SceneNode->Viewport->Actor->ShowFlags & SHOW_Coronas) )
+ 	{
+@@ -2091,6 +2128,7 @@ void RenderLevel(FLevelSceneNode* SceneNode,FRenderInterface* RI)
+ 		RI->PopState();
+ 	}
+ 
++	PS5_MARK(12);
+ 	// Render the builder brush.
+ 	if( GIsEditor && SceneNode->FilterActor(Level->Brush()) )
+ 	{
+diff --git a/Engine/Src/UnTerrain.cpp b/Engine/Src/UnTerrain.cpp
+index d1607d2..318259a 100644
+--- a/Engine/Src/UnTerrain.cpp
++++ b/Engine/Src/UnTerrain.cpp
+@@ -3592,6 +3592,11 @@ void ATerrainInfo::UpdateDecorations( INT SectorIndex )
+ 	unguard;
+ };
+ 
++#ifdef UT_PS5
++#include <time.h>
++extern double GPs5R[24];
++static inline double Ps5TNow() { timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return t.tv_sec*1000.0 + t.tv_nsec/1e6; }
++#endif
+ static INT DecoSortOrder = 1;
+ static inline INT Compare(FDecoInfo& A, FDecoInfo& B)
+ {
+@@ -3710,6 +3715,9 @@ void ATerrainInfo::RenderDecorations(FLevelSceneNode* SceneNode,FRenderInterface
+ 	
+ 			FDecoInfo* DecoInfo = DecoLayerData(LayerIndex).Sectors(SectorIndices[s]).DecoInfo.GetTypedData();
+ 			
++#ifdef UT_PS5
++			double Ps5D0 = Ps5TNow(); GPs5R[15] += Amount; GPs5R[17] += 1;
++#endif
+ 			INT Rendered = 0;
+ 			for( INT DecoIndex=0; DecoIndex<Amount; DecoIndex++ )
+ 			{
+@@ -3735,6 +3743,9 @@ void ATerrainInfo::RenderDecorations(FLevelSceneNode* SceneNode,FRenderInterface
+ 				Rendered++;
+ 			}
+ 
++#ifdef UT_PS5
++			GPs5R[13] += Ps5TNow() - Ps5D0; GPs5R[16] += Rendered;
++#endif
+ 			RenderedDecorations += Rendered;
+ 
+ 			// Bail out if nothing to render.
+@@ -3770,18 +3781,32 @@ void ATerrainInfo::RenderDecorations(FLevelSceneNode* SceneNode,FRenderInterface
+ 				}
+ 				else		
+ 					ColorModifier->Material = Material;
++#ifdef UT_PS5
++				double Ps5M0 = Ps5TNow();
++#endif
+ 				RI->SetMaterial( ColorModifier );
++#ifdef UT_PS5
++				GPs5R[18] += Ps5TNow() - Ps5M0;
++#endif
+ 
+ 				RenderedTriangles += Rendered * Section.NumPrimitives;
+ 
+ 				DecoInfo = DecoLayerData(LayerIndex).Sectors(SectorIndices[s]).DecoInfo.GetTypedData();
+ 
++#ifdef UT_PS5
++				// Sorting every decoration of the sector each frame costs over 100 ms on the large grass maps; the order only matters for blended plants.
++				if( 0 )
++#else
+ 				if( DecoLayer.DrawOrder != SORT_NoSort )
++#endif
+ 				{
+ 					DecoSortOrder = (DecoLayer.DrawOrder == SORT_FrontToBack) ? 1 : -1;
+ 					Sort( DecoInfo, DecoLayerData(LayerIndex).Sectors(SectorIndices[s]).DecoInfo.Num() );
+ 				}
+ 
++#ifdef UT_PS5
++				double Ps5W0 = Ps5TNow();
++#endif
+ 				// Finally render them all.
+ 				for(INT i=0; i<Amount; i++)
+ 				{
+@@ -3792,12 +3817,17 @@ void ATerrainInfo::RenderDecorations(FLevelSceneNode* SceneNode,FRenderInterface
+ 						continue;
+ 					}
+ 					
++#ifdef UT_PS5
++					double Ps5X0 = Ps5TNow();
++#endif
+ 					RI->SetTransform(TT_LocalToWorld,FScaleMatrix(DecoInfo->Scale) * FRotationMatrix(DecoInfo->Rotation) * FTranslationMatrix(DecoInfo->Location));
+ 					
+ 					FColor Color(DecoInfo->Color);
+ 					Color.A *= DecoInfo->TempScale.X;
+ 					RI->SetGlobalColor(Color);
+-
++#ifdef UT_PS5
++					double Ps5X1 = Ps5TNow(); GPs5R[20] += Ps5X1 - Ps5X0;
++#endif
+ 					RI->DrawPrimitive(
+ 						Section.IsStrip ? PT_TriangleStrip : PT_TriangleList,
+ 						Section.FirstIndex,
+@@ -3805,8 +3835,14 @@ void ATerrainInfo::RenderDecorations(FLevelSceneNode* SceneNode,FRenderInterface
+ 						Section.MinVertexIndex,
+ 						Section.MaxVertexIndex
+ 					);
++#ifdef UT_PS5
++					{ double Ps5X2 = Ps5TNow() - Ps5X1; GPs5R[19] += Ps5X2; if( Ps5X2 > GPs5R[21] ) GPs5R[21] = Ps5X2; }
++#endif
+ 					DecoInfo++;
+ 				}
++#ifdef UT_PS5
++				GPs5R[14] += Ps5TNow() - Ps5W0;
++#endif
+ 			}
+ 		}
+ 	}
+diff --git a/IpDrv/Inc/UnSocketApi.h b/IpDrv/Inc/UnSocketApi.h
+index baec227..7843769 100644
+--- a/IpDrv/Inc/UnSocketApi.h
++++ b/IpDrv/Inc/UnSocketApi.h
+@@ -55,9 +55,22 @@
+ 	#define WSAGetLastError()	errno
+ #endif
+ 
++#if defined(UT_PS5)
++// The engine reads sockets until they would block, so a blocking socket freezes the game. Besides switching the socket
++// over, every receive asks not to wait.
++	#define recv(Socket,Buf,Len,Flags)				recv( Socket, Buf, Len, (Flags) | MSG_DONTWAIT )
++	#define recvfrom(Socket,Buf,Len,Flags,From,Size)	recvfrom( Socket, Buf, Len, (Flags) | MSG_DONTWAIT, From, Size )
++#endif
++
+ inline int SetNonBlocking( SOCKET Socket )
+ {
+-#if __WINSOCK__
++#if defined(UT_PS5)
++	int One = 1;
++	int Nbio = setsockopt( Socket, SOL_SOCKET, 0x1200 /* the console's SO_NBIO */, &One, sizeof(One) );
++	int Fcntl = fcntl( Socket, F_SETFL, fcntl( Socket, F_GETFL, 0 ) | O_NONBLOCK );
++	fprintf( stderr, "[ps5-net] socket %d non-blocking: SO_NBIO %d, O_NONBLOCK %d, flags 0x%x\n", Socket, Nbio, Fcntl, fcntl( Socket, F_GETFL, 0 ) );
++	return Nbio == 0 || Fcntl == 0;
++#elif __WINSOCK__
+ 	u_long NoBlock = 1;
+ 	return ioctlsocket( Socket, FIONBIO, &NoBlock ) == 0;
+ #else
+diff --git a/IpDrv/Src/HTTPDownload.cpp b/IpDrv/Src/HTTPDownload.cpp
+index 97003c3..e81c0e9 100644
+--- a/IpDrv/Src/HTTPDownload.cpp
++++ b/IpDrv/Src/HTTPDownload.cpp
+@@ -203,6 +203,12 @@ void UHTTPDownload::Tick(void)
+ 				return;
+ 			}
+ 			SetNonBlocking( ServerSocket );
++#if defined(UT_PS5)
++			{
++				int Buffer = 512 * 1024;   // the whole buffer is read once a frame
++				setsockopt( ServerSocket, SOL_SOCKET, SO_RCVBUF, (char*)&Buffer, sizeof(Buffer) );
++			}
++#endif
+ 			INT rc = connect( ServerSocket, (SOCKADDR*) &ServerAddr, sizeof(ServerAddr) );
+ 			if ( rc == SOCKET_ERROR )
+ 			{
+@@ -390,8 +396,12 @@ void UHTTPDownload::Tick(void)
+ UBOOL UHTTPDownload::FetchData()
+ {
+ 	guard(UHTTPDownload::FetchData);
++#if defined(UT_PS5)
++	BYTE Buf[16384];
++#else
+ 	BYTE Buf[1024];
+-	INT Bytes = recv( ServerSocket, (char *)Buf, 1024, 0 );
++#endif
++	INT Bytes = recv( ServerSocket, (char *)Buf, sizeof(Buf), 0 );
+ 	if( Bytes == 0 )
+ 	{
+ 		// Close received.
+diff --git a/IpDrv/Src/MasterServerClient.cpp b/IpDrv/Src/MasterServerClient.cpp
+index 48987f9..7a890b5 100644
+--- a/IpDrv/Src/MasterServerClient.cpp
++++ b/IpDrv/Src/MasterServerClient.cpp
+@@ -750,16 +750,19 @@ public:
+ 	{
+ 		a.Port = MasterServerPort;
+ 		GWarn->Logf(TEXT("Resolved %s -> %s"), *MasterServerName, *a.GetString(0) );
++		debugf(TEXT("Master server %s: connecting"), *MasterServerName);
+ 		Connect( a );
+      }
+ 
+ 	void OnConnectionSucceeded()
+ 	{
+ 		GWarn->Logf(TEXT("Connection to %s established."), *MasterServerName);
++		debugf(TEXT("Master server %s: connected"), *MasterServerName);
+ 	}
+ 
+ 	void OnConnectionFailed()
+ 	{
++		debugf(TEXT("Master server %s: connection failed"), *MasterServerName);
+ 
+ 		if (!Actor)
+ 			return;
+@@ -793,6 +796,7 @@ public:
+ 	void OnClosed()
+ 	{
+ 		GWarn->Logf(TEXT("Connection closed!! %i %i"), ResultCount, ReceiveCount);
++		debugf(TEXT("Master server %s: closed, %i of %i servers"), *MasterServerName, ReceiveCount, ResultCount);
+ 		if( ResultCount < 0 || ReceiveCount != ResultCount )
+ 			Finish(RI_ConnectionTimeout,0);
+ 	}
+diff --git a/SDLDrv/Inc/SDLDrv.h b/SDLDrv/Inc/SDLDrv.h
+index 7993e18..2c02cc8 100644
+--- a/SDLDrv/Inc/SDLDrv.h
++++ b/SDLDrv/Inc/SDLDrv.h
+@@ -27,6 +27,9 @@ Revision history:
+ // SDL3.dll uses default packing, the engine builds with /Zp4.
+ #pragma pack(push,8)
+ #include <SDL3/SDL.h>
++#ifdef UT_PS5
++#include "glesvk_sdl.h"
++#endif
+ #pragma pack(pop)
+ 
+ // Unreal includes.
+@@ -153,6 +156,7 @@ class USDLViewport : public UViewport
+ 	DWORD				PadHeld;
+ 	// How long the look stick has been at full deflection, for PadTurnBoost.
+ 	FLOAT				PadEdgeTime;
++	FLOAT				PadCursorIdle;	// Seconds since a stick last moved the menu cursor.
+ 
+ 	// The touch and finger holding each on-screen control, a zero finger is free. The mouse is touch 0, finger 1.
+ 	SDL_TouchID			VJTouch[VJ_Count];
+diff --git a/SDLDrv/Src/SDLViewport.cpp b/SDLDrv/Src/SDLViewport.cpp
+index d089f2c..9409d17 100644
+--- a/SDLDrv/Src/SDLViewport.cpp
++++ b/SDLDrv/Src/SDLViewport.cpp
+@@ -278,6 +278,50 @@ static UBOOL EditBoxFocused( UObject* GUIController )
+ 	return !ReadOnly || !(*(BITFIELD*)((BYTE*)Control + ReadOnly->Offset) & ReadOnly->BitMask);
+ }
+ 
++
++#if defined(UT_PS5)
++// The PS5 on-screen keyboard (ps5/glue/ps5_keyboard.cpp draws it over the frame and the pad drives it). Opened when
++// the pad clicks an editable GUIEditBox; the text comes back into the box through its SetText event.
++extern "C" {
++int  ut_ps5_kb_active(void);
++void ut_ps5_kb_open(const char* Initial, unsigned MaxChars);
++int  ut_ps5_kb_button(int Button);
++void ut_ps5_kb_axis(int Axis, int Value);
++int  ut_ps5_kb_result(char* Out, int Capacity);
++}
++static UObject* Ps5FocusedEditBox( UObject* GUIController )
++{
++	if( !GUIController || !EditBoxFocused( GUIController ) )
++		return NULL;
++	UObjectProperty* Focus = FindField<UObjectProperty>( GUIController->GetClass(), TEXT("FocusedControl") );
++	return Focus ? *(UObject**)((BYTE*)GUIController + Focus->Offset) : NULL;
++}
++static FLOAT Ps5GetFloat( UObject* Object, const TCHAR* Name, FLOAT Default )
++{
++	UFloatProperty* P = FindField<UFloatProperty>( Object->GetClass(), Name );
++	return P ? *(FLOAT*)((BYTE*)Object + P->Offset) : Default;
++}
++static UBOOL Ps5CursorOverBox( UObject* GUIController, UObject* Box )
++{
++	UFloatProperty* B = FindField<UFloatProperty>( Box->GetClass(), TEXT("Bounds") );
++	if( !B )
++		return 1;
++	const FLOAT* Bounds = (FLOAT*)((BYTE*)Box + B->Offset);
++	FLOAT X = Ps5GetFloat( GUIController, TEXT("MouseX"), -1.f ), Y = Ps5GetFloat( GUIController, TEXT("MouseY"), -1.f ), Slack = 24.f;
++	return X >= Bounds[0] - Slack && X <= Bounds[2] + Slack && Y >= Bounds[1] - Slack && Y <= Bounds[3] + Slack;
++}
++static void Ps5TypeIntoEditBox( UObject* Box, const char* Text )
++{
++	UFunction* F = Box->FindFunction( FName(TEXT("SetText"), FNAME_Find) );
++	if( !F )
++		return;
++	struct { FString NewText; } Parms;
++	Parms.NewText = ANSI_TO_TCHAR( Text );
++	Box->ProcessEvent( F, &Parms );
++	debugf( TEXT("PS5 keyboard: typed %d characters"), Parms.NewText.Len() );
++}
++#endif
++
+ //
+ // The seat count of the vehicle the player is in, 0 on foot, and in Seat the one the player holds.
+ // Onslaught isn't linked either. Clients fill WeaponPawns in replication order, so a passenger's seat
+@@ -906,6 +950,7 @@ void USDLViewport::SwitchVirtualJoystick( UBOOL On )
+ 	GetOuterUSDLClient()->SetVirtualJoystick( On );
+ 	// The pad block stops polling once no pad is open, so held pad keys would never release.
+ 	PadHeld = 0;
++	PadCursorIdle = 100.f;
+ 	WeaponWheel = WW_None;
+ 	if( GUIController )
+ 		GUIController->ResetInput();
+@@ -1243,6 +1288,76 @@ void USDLViewport::UpdateGamepad( UBOOL InMenu, FLOAT DeltaSeconds )
+         SDL_Gamepad* Pad = USDLClient::Gamepad;
+         AWeapon* Weapons[WheelMaxWeapons];
+         SDL_UpdateGamepads();
++#if defined(UT_PS5)
++        {
++            static DWORD KbHeld = 0;
++            static INT Armed = 0;
++            static UBOOL APrev = 0;
++            static UObject* KbTarget = NULL;
++            const INT NumButtons = SDL_GAMEPAD_BUTTON_DPAD_RIGHT + 1;
++            DWORD Now = 0;
++            for( INT b=0; b<NumButtons; b++ )
++                if( SDL_GetGamepadButton( Pad, (SDL_GamepadButton)b ) )
++                    Now |= 1u << b;
++            if( ut_ps5_kb_active() )
++            {
++                // The keyboard has the pad: nothing reaches the game or the menu cursor.
++                for( INT b=0; b<NumButtons && ut_ps5_kb_active(); b++ )
++                {
++                    DWORD Bit = 1u << b;
++                    if( (Now & Bit) && !(KbHeld & Bit) && ut_ps5_kb_button( b ) == 2 )
++                    {
++                        char Typed[128];
++                        UObject* Box = Ps5FocusedEditBox( GUIController );
++                        if( Box && Box == KbTarget && ut_ps5_kb_result( Typed, sizeof(Typed) ) )
++                            Ps5TypeIntoEditBox( Box, Typed );
++                    }
++                }
++                KbHeld = Now;
++                if( ut_ps5_kb_active() )
++                {
++                    ut_ps5_kb_axis( SDL_GAMEPAD_AXIS_LEFTX, SDL_GetGamepadAxis( Pad, SDL_GAMEPAD_AXIS_LEFTX ) );
++                    ut_ps5_kb_axis( SDL_GAMEPAD_AXIS_LEFTY, SDL_GetGamepadAxis( Pad, SDL_GAMEPAD_AXIS_LEFTY ) );
++                }
++                else
++                {
++                    KbTarget = NULL;
++                    PadHeld |= Now;      // buttons still down do not count as new presses afterwards
++                }
++                APrev = (Now & (1u << SDL_GAMEPAD_BUTTON_SOUTH)) != 0;
++                return;
++            }
++            // A click in a menu arms a short wait for the focus to land on an edit box under the cursor.
++            UBOOL ANow = (Now & (1u << SDL_GAMEPAD_BUTTON_SOUTH)) != 0;
++            if( InMenu && ANow && !APrev )
++                Armed = 10;
++            APrev = ANow;
++            if( !InMenu )
++                Armed = 0;
++            if( Armed > 0 )
++            {
++                Armed--;
++                UObject* Box = Ps5FocusedEditBox( GUIController );
++                if( Box && (PadCursorIdle >= 3.f || Ps5CursorOverBox( GUIController, Box )) )
++                {
++                    Armed = 0;
++                    KbTarget = Box;
++                    KbHeld = Now;
++                    if( PadHeld & (1u << 29) )
++                    {
++                        CauseInputEvent( IK_LeftMouse, IST_Release );   // the click is over, the keyboard takes the pad
++                        PadHeld &= ~(1u << 29);
++                    }
++                    UStrProperty* Text = FindField<UStrProperty>( Box->GetClass(), TEXT("TextStr") );
++                    UIntProperty* Max = FindField<UIntProperty>( Box->GetClass(), TEXT("MaxWidth") );
++                    FString Current = Text ? *(FString*)((BYTE*)Box + Text->Offset) : FString();
++                    INT MaxChars = Max ? *(INT*)((BYTE*)Box + Max->Offset) : 0;
++                    ut_ps5_kb_open( TCHAR_TO_ANSI( *Current ), MaxChars > 0 ? (unsigned)MaxChars : 0u );
++                    debugf( TEXT("PS5 keyboard: opened (max %d)"), MaxChars );
++                }
++            }
++        }
++#endif
+         FLOAT StickX = SDL_GetGamepadAxis( Pad, SDL_GAMEPAD_AXIS_LEFTX ) / 32767.f, StickY = SDL_GetGamepadAxis( Pad, SDL_GAMEPAD_AXIS_LEFTY ) / 32767.f;
+         for( INT i=0; i<ARRAY_COUNT(Keys); i++ )
+         {
+@@ -1268,6 +1383,21 @@ void USDLViewport::UpdateGamepad( UBOOL InMenu, FLOAT DeltaSeconds )
+             // Keys follow press edges only, so a button held while a menu opens or closes does not fire late.
+             // The stick is tracked in game too but only sends keys in menus, so one already pushed when a menu opens does not step it.
+             UBOOL Send = Keys[i] && (InMenu || i <= SDL_GAMEPAD_BUTTON_MISC1 + 2);
++            // In menus the sticks move the cursor instead of stepping through the controls.
++            if( InMenu && i > SDL_GAMEPAD_BUTTON_MISC1 + 2 )
++                Send = 0;
++            // A clicks under the cursor while it is in use, and stays the accept key otherwise.
++            EInputKey Key = Keys[i];
++            const DWORD ViaMouseBit = 1u << 29;
++            if( Pressed && !(PadHeld & Bit) && i == SDL_GAMEPAD_BUTTON_SOUTH )
++            {
++                if( InMenu && PadCursorIdle < 3.f )
++                    PadHeld |= ViaMouseBit;
++                else
++                    PadHeld &= ~ViaMouseBit;
++            }
++            if( i == SDL_GAMEPAD_BUTTON_SOUTH && (PadHeld & ViaMouseBit) )
++                Key = IK_LeftMouse;
+             if( Pressed && !(PadHeld & Bit) )
+             {
+                 PadHeld |= Bit;
+@@ -1284,7 +1414,7 @@ void USDLViewport::UpdateGamepad( UBOOL InMenu, FLOAT DeltaSeconds )
+                     WeaponWheelPick = NULL;
+                 }
+                 else if( Send )
+-                    CauseInputEvent( Keys[i], IST_Press );
++                    CauseInputEvent( Key, IST_Press );
+             }
+             else if( !Pressed && (PadHeld & Bit) )
+             {
+@@ -1292,7 +1422,7 @@ void USDLViewport::UpdateGamepad( UBOOL InMenu, FLOAT DeltaSeconds )
+                 if( Keys[i] == IK_Joy11 && WeaponWheel != WW_None )
+                     ReleaseWeaponWheel();
+                 else if( Send )
+-                    CauseInputEvent( Keys[i], IST_Release );
++                    CauseInputEvent( Key, IST_Release );
+             }
+         }
+         UpdateWeaponWheel( Pad, InMenu, DeltaSeconds );
+@@ -1318,6 +1448,43 @@ void USDLViewport::UpdateGamepad( UBOOL InMenu, FLOAT DeltaSeconds )
+             for( INT i=0; i<ARRAY_COUNT(Axes); i++ )
+                 Input->DirectAxis( Axes[i], V[i], DeltaSeconds );
+         }
++        else
++        {
++            // Menus, as in UT99: either stick moves the cursor, which stays on screen, Cross and the right trigger click.
++            FLOAT X = SDL_GetGamepadAxis( Pad, SDL_GAMEPAD_AXIS_RIGHTX ) / 32767.f;
++            FLOAT Y = SDL_GetGamepadAxis( Pad, SDL_GAMEPAD_AXIS_RIGHTY ) / 32767.f;
++            FLOAT LX = SDL_GetGamepadAxis( Pad, SDL_GAMEPAD_AXIS_LEFTX ) / 32767.f;
++            FLOAT LY = SDL_GetGamepadAxis( Pad, SDL_GAMEPAD_AXIS_LEFTY ) / 32767.f;
++            if( LX*LX + LY*LY > X*X + Y*Y )
++            {
++                X = LX;
++                Y = LY;
++            }
++            FLOAT Len = appSqrt( X*X + Y*Y );
++            PadCursorIdle += DeltaSeconds;
++            if( Len > 0.2f )
++            {
++                // Quadratic ramp past the dead zone, 1100 pixels a second at full tilt on a 1080 high screen.
++                FLOAT Scale = Min( (Len - 0.2f) / 0.8f, 1.f );
++                Scale = Scale * Scale * 1100.f * (FLOAT)SizeY / 1080.f * DeltaSeconds / Len;
++                SendMouse( X * Scale, Y * Scale );
++                PadCursorIdle = 0.f;
++            }
++            // A pad press hides the cursor in the GUI, here it stays.
++            bHideCursor = 0;
++            const DWORD ClickBit = 1u << 30;
++            UBOOL Click = SDL_GetGamepadAxis( Pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER ) > ((PadHeld & ClickBit) ? 6000 : 10000);
++            if( Click && !(PadHeld & ClickBit) )
++            {
++                PadHeld |= ClickBit;
++                CauseInputEvent( IK_LeftMouse, IST_Press );
++            }
++            else if( !Click && (PadHeld & ClickBit) )
++            {
++                PadHeld &= ~ClickBit;
++                CauseInputEvent( IK_LeftMouse, IST_Release );
++            }
++        }
+     }
+ }
+ 
+@@ -2009,6 +2176,9 @@ UBOOL USDLViewport::ResizeViewport( DWORD NewBlitFlags, INT InNewX, INT InNewY,
+ 	// A browser grants no pointer lock in the call that enters fullscreen, so its menus keep the page cursor.
+ #ifdef __EMSCRIPTEN__
+ 	bWindowsMouseAvailable = 1;
++#elif defined(UT_PS5)
++	// The console's window is a frame buffer with no OS cursor, so the menus draw their own, moved by the sticks.
++	bWindowsMouseAvailable = 0;
+ #else
+ 	bWindowsMouseAvailable = !(NewBlitFlags & BLIT_Fullscreen) || IsTouchDevice();
+ #endif
+diff --git a/SDLLaunch/Src/SDLLaunch.cpp b/SDLLaunch/Src/SDLLaunch.cpp
+index a746bfa..aa4a8b1 100644
+--- a/SDLLaunch/Src/SDLLaunch.cpp
++++ b/SDLLaunch/Src/SDLLaunch.cpp
+@@ -150,7 +150,7 @@ static void ExitSplash(void)
+ }
+ #endif
+ 
+-#if defined(__ANDROID__) || __EMSCRIPTEN__
++#if defined(__ANDROID__) || __EMSCRIPTEN__ || defined(UT_PS5)
+ static void InitServerTray(void) {}
+ static void PumpServerTray(void) {}
+ static void ExitServerTray(void) {}
+@@ -797,7 +797,11 @@ static UEngine* InitEngine()
+ // Main entry point.
+ // This is an example of how to initialize and launch the engine.
+ //
++#ifdef UT_PS5
++extern "C" int ut2004_main(int argc, char **argv)  // the title's own main sets up the console, then calls this
++#else
+ int main(int argc, char **argv)
++#endif
+ {
+ #ifdef __ANDROID__
+ 	SDL_SetHint( SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight" );
+@@ -1057,6 +1061,9 @@ snprintf(&blah, 1, "%d%d%d", GLoadedSDLDrv, GLoadedOpenGLDrv, GLoadedALAudio);
+ 	// Final shut down.
+ 	appExit();
+ 	GIsStarted = 0;
++#ifdef UT_PS5
++	fprintf( stderr, "[ps5-exit] back in main, level %d\n", (int)ErrorLevel ); fflush( stderr );
++#endif
+ #ifdef __ANDROID__
+ 	if( *ServerCmd )
+ 		StartServerService( ServerCmd );
+diff --git a/SDLLaunch/Src/SDLLaunchPrivate.h b/SDLLaunch/Src/SDLLaunchPrivate.h
+index f6b5f67..3e49815 100644
+--- a/SDLLaunch/Src/SDLLaunchPrivate.h
++++ b/SDLLaunch/Src/SDLLaunchPrivate.h
+@@ -16,7 +16,9 @@ Revision history:
+ #include <errno.h>
+ #include <sys/stat.h>
+ 
++#ifndef __FreeBSD__
+ #include <malloc.h>
++#endif
+ 
+ #include <fcntl.h>
+ #include "Engine.h"
