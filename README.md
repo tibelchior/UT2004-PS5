@@ -46,10 +46,23 @@ Everything the game writes is in `/data/homebrew/PPSA99803/data`.
 | --- | --- |
 | Log | `data/ut2k4.log` |
 | Resolution | file `data/output` holding `1080`, `1440` (default) or `2160` |
-| Frame rate and frame time graph | hold L3+R3 for one second |
+| Frame rate and frame time graph (middle left) | hold L3+R3 for one second |
+| Adrenaline combos (at 100) | hold L1 and tap the d-pad, see below |
 | On-screen keyboard | press A on a text field in a menu |
 | Replace game files without touching them | put them in `data/override/{System,Maps,Textures,Sounds,Music,StaticMeshes,Animations}` |
 | CD key for online play | `data/cdkey`, see [docs/ONLINE-PLAY.md](docs/ONLINE-PLAY.md) |
+
+### Adrenaline combos
+With adrenaline at 100, hold L1 and tap the d-pad quickly, then let go. A tap of L1 alone is still previous weapon.
+
+| Combo | D-pad |
+| --- | --- |
+| Speed | up, up, up, up |
+| Booster | down, down, down, down |
+| Berserk | up, up, down, down |
+| Invisible | right, right, left, left |
+| Pint-sized (where the server enables it) | left, left, left, left |
+| Camouflage (where the server enables it) | right, right, right, right |
 
 The intro's NVIDIA seal is replaced by `art/ps_logo.png` (`tools/patch_logo.py`, written to `data/override` by the
 package step). `art/icon.png` and `art/wallpaper.png` are used for the home screen.

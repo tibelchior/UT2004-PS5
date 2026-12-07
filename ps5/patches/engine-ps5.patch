@@ -229,38 +229,6 @@ index 1d4bdb2..f0b8232 100644
  		static UBOOL Entry=0;
  		if( !GIsCriticalError || Entry )
  		{
-diff --git a/Core/Inc/Ps5Cost.h b/Core/Inc/Ps5Cost.h
-new file mode 100644
-index 0000000..ac5b202
---- /dev/null
-+++ b/Core/Inc/Ps5Cost.h
-@@ -0,0 +1,26 @@
-+// PS5 port diagnostics: per-frame cost by name, collected in ps5/glue/ps5_io.cpp and logged every 300 frames.
-+#pragma once
-+#ifdef UT_PS5
-+extern "C" double ut_ps5_ms(void);
-+extern "C" void ut_ps5_cost(const char* Group, const char* Name, double Ms);
-+extern "C" void ut_ps5_cost_report(int Frames);
-+// The per actor and per draw timers cost frame time themselves: define UT_PS5_COSTS to measure again.
-+#ifdef UT_PS5_COSTS
-+struct FPs5Cost
-+{
-+	const char* Group; const char* Name; double Start;
-+	FPs5Cost( const char* G, const char* N ) : Group(G), Name(N), Start(ut_ps5_ms()) {}
-+	~FPs5Cost() { ut_ps5_cost( Group, Name, ut_ps5_ms()-Start ); }
-+};
-+// The same for an object's class (the name is converted when the scope ends).
-+#define PS5_CLASS_COST(Var,GroupName,Object) \
-+	struct { const char* Group; UClass* Class; double Start; \
-+		struct FEnd { const char* G; UClass* C; double S; ~FEnd() { ut_ps5_cost( G, appToAnsi(C->GetName()), ut_ps5_ms()-S ); } }; } Var##Info = { GroupName, (Object)->GetClass(), 0 }; \
-+	decltype(Var##Info)::FEnd Var = { Var##Info.Group, Var##Info.Class, ut_ps5_ms() };
-+#else
-+struct FPs5Cost { FPs5Cost( const char*, const char* ) {} };
-+#define PS5_CLASS_COST(Var,GroupName,Object)
-+#endif
-+#else
-+#define PS5_CLASS_COST(Var,GroupName,Object)
-+#endif
 diff --git a/Core/Src/FFileManagerStd.cpp b/Core/Src/FFileManagerStd.cpp
 index 3ba6b22..eb8733a 100644
 --- a/Core/Src/FFileManagerStd.cpp
@@ -811,7 +779,7 @@ index 881bd51..4bdd473 100644
  }
  void UDownload::Destroy()
 diff --git a/Engine/Src/UnGame.cpp b/Engine/Src/UnGame.cpp
-index 159e876..6b7f692 100644
+index 159e876..3a49805 100644
 --- a/Engine/Src/UnGame.cpp
 +++ b/Engine/Src/UnGame.cpp
 @@ -12,6 +12,18 @@
@@ -833,7 +801,7 @@ index 159e876..6b7f692 100644
  
  /*-----------------------------------------------------------------------------
  	Object class implementation.
-@@ -2897,6 +2909,98 @@ ULevel* UGameEngine::LoadMap( const FURL& URL, UPendingLevel* Pending, const TMa
+@@ -2897,6 +2909,99 @@ ULevel* UGameEngine::LoadMap( const FURL& URL, UPendingLevel* Pending, const TMa
  //
  // Draw a global view.
  //
@@ -871,7 +839,8 @@ index 159e876..6b7f692 100644
 +	FLOAT Last = History[(HistoryPos + 119) % 120];
 +	INT Fps = appRound( 1000.f / Max(Avg, 0.1f) );
 +
-+	const FLOAT X0 = 24.f * S, Y0 = 24.f * S, W = 372.f * S, H = 168.f * S;
++	// At the left edge, halfway down: the game's own information is along the top and the bottom.
++	const FLOAT W = 372.f * S, H = 168.f * S, X0 = 24.f * S, Y0 = (Viewport->SizeY - H) * 0.5f;
 +	OVL_RECT( X0, Y0, X0 + W, Y0 + H, FColor(0,0,0,170) );
 +
 +	// Seven segment digits: a (top), b (upper right), c (lower right), d (bottom), e (lower left), f (upper left), g (middle).
@@ -932,7 +901,7 @@ index 159e876..6b7f692 100644
  void UGameEngine::Draw( UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* HitSize )
  {
  	guard(UGameEngine::Draw);
-@@ -3077,17 +3181,17 @@ void UGameEngine::Draw( UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* Hit
+@@ -3077,17 +3182,17 @@ void UGameEngine::Draw( UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* Hit
  			if( Viewport->Actor->bCustomListener )
  			{
  				FPlayerSceneNode ListenerSceneNode(Viewport,&Viewport->RenderTarget,CameraActor,Viewport->Actor->ListenerLocation,Viewport->Actor->ListenerRotation,Viewport->Actor->FovAngle);
@@ -954,7 +923,7 @@ index 159e876..6b7f692 100644
  
  		Viewport->Precaching = 1;
  
-@@ -3135,12 +3239,15 @@ void UGameEngine::Draw( UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* Hit
+@@ -3135,12 +3240,15 @@ void UGameEngine::Draw( UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* Hit
  		Viewport->Precaching = 0;
  
  		Viewport->LodSceneNode = NULL;
@@ -971,7 +940,7 @@ index 159e876..6b7f692 100644
  	}
  
  	Viewport->Actor->Level->LevelAction = SavedAction;
-@@ -3463,8 +3570,69 @@ int UGameEngine::PackageRevisionLevel()
+@@ -3463,8 +3571,69 @@ int UGameEngine::PackageRevisionLevel()
  //
  // Update everything.
  //
@@ -1041,7 +1010,7 @@ index 159e876..6b7f692 100644
  	guard(UGameEngine::Tick);
  	INT LocalTickCycles=0;
  	clock(LocalTickCycles);
-@@ -3527,7 +3695,13 @@ void UGameEngine::Tick( FLOAT DeltaSeconds )
+@@ -3527,7 +3696,13 @@ void UGameEngine::Tick( FLOAT DeltaSeconds )
  	if( GLevel )
  	{
  		// tick the level
@@ -1055,7 +1024,7 @@ index 159e876..6b7f692 100644
  	}
  
  	guard(TickEntry);
-@@ -3712,7 +3886,13 @@ void UGameEngine::Tick( FLOAT DeltaSeconds )
+@@ -3712,7 +3887,13 @@ void UGameEngine::Tick( FLOAT DeltaSeconds )
  	if( Client )
  	{
  		clock(LocalClientCycles);

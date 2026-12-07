@@ -101,6 +101,7 @@ constexpr uint32_t kIntercepted = 0x80000000u;
 
 }  // namespace
 extern "C" volatile int ut_ps5_overlay = 0;
+extern "C" int ut_ps5_kb_active(void);  // ps5_keyboard.cpp
 namespace {
 
 
@@ -173,6 +174,36 @@ void *pad_main(void *) {
             }
             if (combo_fired) b &= ~(L3 | R3);
         }
+        // Adrenaline combos: while L1 is held the d-pad stands in for the movement keys, so the game's own sequences
+        // work (up up up up = speed, ...). L1 itself (previous weapon) is sent on release, and only if no direction was
+        // pressed. The on-screen keyboard keeps the pad as it is.
+        bool combo_entry = false;
+        int16_t combo_x = 0, combo_y = 0;
+        {
+            static bool l1_held = false, l1_used = false;
+            static int l1_pulse = 0;  // polls left of the delayed L1 press
+            if (!connected) {
+                l1_held = l1_used = false;
+                l1_pulse = 0;
+            } else if (!ut_ps5_kb_active()) {
+                const bool l1 = (b & L1) != 0;
+                if (l1 && (b & (UP | DOWN | LEFT | RIGHT))) l1_used = true;
+                if (l1_held && !l1 && !l1_used) l1_pulse = 25;  // about 100 ms: long enough for a slow frame to see it
+                l1_held = l1;
+                if (!l1) l1_used = false;
+                combo_entry = l1_used;
+                if (combo_entry) {
+                    combo_x = (b & RIGHT) ? 32767 : (b & LEFT) ? -32768 : 0;
+                    combo_y = (b & DOWN) ? 32767 : (b & UP) ? -32768 : 0;
+                    b &= ~(UP | DOWN | LEFT | RIGHT);
+                }
+                b &= ~L1;
+                if (l1_pulse > 0) {
+                    --l1_pulse;
+                    b |= L1;
+                }
+            }
+        }
         const auto btn = [&](int index, bool down) { SDL_SetJoystickVirtualButton(g_virtual, index, down ? 1 : 0); };
         btn(SDL_GAMEPAD_BUTTON_SOUTH, b & CROSS);
         btn(SDL_GAMEPAD_BUTTON_EAST, b & CIRCLE);
@@ -189,8 +220,8 @@ void *pad_main(void *) {
         btn(SDL_GAMEPAD_BUTTON_DPAD_LEFT, b & LEFT);
         btn(SDL_GAMEPAD_BUTTON_DPAD_RIGHT, b & RIGHT);
         const auto axis = [&](int index, int16_t v) { SDL_SetJoystickVirtualAxis(g_virtual, index, v); };
-        axis(SDL_GAMEPAD_AXIS_LEFTX, connected ? stick(s.left_x) : 0);
-        axis(SDL_GAMEPAD_AXIS_LEFTY, connected ? stick(s.left_y) : 0);
+        axis(SDL_GAMEPAD_AXIS_LEFTX, combo_entry ? combo_x : connected ? stick(s.left_x) : 0);
+        axis(SDL_GAMEPAD_AXIS_LEFTY, combo_entry ? combo_y : connected ? stick(s.left_y) : 0);
         axis(SDL_GAMEPAD_AXIS_RIGHTX, connected ? stick(s.right_x) : 0);
         axis(SDL_GAMEPAD_AXIS_RIGHTY, connected ? stick(s.right_y) : 0);
         // Triggers rest at the bottom of the axis range (a released trigger is -32768).
