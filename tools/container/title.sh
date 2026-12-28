@@ -18,7 +18,7 @@ done
 cc() { PS5_PAYLOAD_SDK="$SDK" sh "$VK/tooling/prospero-clang18" "$@"; }
 
 log "glue"
-for s in ps5_present ps5_launch ps5_io ps5_keyboard; do
+for s in ps5_present ps5_launch ps5_io ps5_keyboard ps5_kbm; do
     "$SDK/bin/prospero-clang++" -std=gnu++20 -O2 -g -DNDEBUG -Wall -I"$RADV/include" -I"$B/_deps/sdl3-src/include" -I/work/ps5/glesvk -DUT_PS5=1 -c "$GLUE/$s.cpp" -o "$W/$s.o" \
         > "$OUT/logs/$s.log" 2>&1 || { cat "$OUT/logs/$s.log"; exit 1; }
 done
@@ -29,6 +29,8 @@ stub() {
 }
 stub libSceAgc vendor/ps5/sdk/stubs/agc_canary_link_stub.c
 stub libSceAgcDriver vendor/ps5/sdk/stubs/agc_driver_canary_link_stub.c
+cc -std=c11 -O2 -fPIC -c /work/ps5/stubs/libSceMouse_stub.c -o "$W/libSceMouse_stub.o"
+"$SDK/bin/prospero-lld" --shared -soname libSceMouse.prx -o "$W/stubs/libSceMouse.so" "$W/libSceMouse_stub.o"
 (cd "$W" && "$SDK/bin/llvm-ar" x "$SDK/target/lib/libc.a" _setjmp.o)
 "$SDK/bin/prospero-clang" -O2 -c /work/ps5/ps5_link_compat.c -o "$W/ps5_link_compat.o"
 "$SDK/bin/prospero-clang" -O2 -Wall -c /work/ps5/ps5_title_compat.c -o "$W/ps5_title_compat.o"
@@ -59,9 +61,9 @@ LIBS=("$B"/libHttp.a "$B"/sdl3/libSDL3.a "$B"/openal/libopenal.a "$B"/libsquish.
     --wrap=fread --wrap=ftell --wrap=pthread_mutex_lock --wrap=main --wrap=getcwd \
     --version-script "$native/app-symbols.map" --version-script "$W/compat-local.map" --exclude-libs=ALL \
     -e _start -o "$W/llvm-pie.elf" \
-    "$W/app_crt.o" "$W/_setjmp.o" "$W/ps5_title_compat.o" "$W/ps5_present.o" "$W/ps5_launch.o" "$W/ps5_io.o" "$W/ps5_keyboard.o" "$W/ps5_link_compat.o" \
+    "$W/app_crt.o" "$W/_setjmp.o" "$W/ps5_title_compat.o" "$W/ps5_present.o" "$W/ps5_launch.o" "$W/ps5_io.o" "$W/ps5_keyboard.o" "$W/ps5_kbm.o" "$W/ps5_link_compat.o" \
     --whole-archive "${LAUNCH[@]}" "${PKGS[@]}" --no-whole-archive --start-group "${LIBS[@]}" --end-group \
-    "$W/stubs/libSceAgc.so" "$W/stubs/libSceAgcDriver.so" \
+    "$W/stubs/libSceAgc.so" "$W/stubs/libSceAgcDriver.so" "$W/stubs/libSceMouse.so" \
     "${radv_link_inputs[@]}" \
     --as-needed "$SDK"/target/lib/*.so > "$OUT/logs/link-title.log" 2>&1 ||
     { grep -E 'undefined|error|duplicate' "$OUT/logs/link-title.log" | sort | uniq -c | sort -rn | head -40; echo "see $OUT/logs/link-title.log" >&2; exit 1; }
@@ -80,7 +82,7 @@ fi
 
 log "convert and sign"
 "$tool" link --in "$W/llvm-pie.elf" --out "$W/eboot.elf" \
-    --stub-dir "$SDK/target/lib" --stub "$W/stubs/libSceAgc.so" --stub "$W/stubs/libSceAgcDriver.so" \
+    --stub-dir "$SDK/target/lib" --stub "$W/stubs/libSceAgc.so" --stub "$W/stubs/libSceAgcDriver.so" --stub "$W/stubs/libSceMouse.so" \
     --module-sdk 0x02000009 --companion-sdk 0x08050001 --file-name eboot.elf > "$OUT/logs/tool-link.log" 2>&1 ||
     { tail -20 "$OUT/logs/tool-link.log"; exit 1; }
 app=$W/$TITLE_ID

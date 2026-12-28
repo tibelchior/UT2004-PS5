@@ -8,6 +8,8 @@ game = '/app0/UT2004'
 def fix(m):
     p = m.group(1)
     rel = re.sub(r'^(\.\./)+', '', p)  # Scripts/*.u, System/*.u, Maps/*.ut2 ...
+    if rel.startswith('Saves/'):
+        return m.group(0)  # profiles are written there: the data folder, not the game's
     return 'Paths=%s/%s' % (game, rel)
 text = re.sub(r'(?m)^Paths=((?:\.\./)+[^\r\n]*)', fix, text)
 text = text.replace('MusicPath=../Music', 'MusicPath=%s/Music' % game).replace('SpeechPath=../Speech', 'SpeechPath=%s/Speech' % game)

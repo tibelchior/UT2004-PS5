@@ -229,6 +229,38 @@ index 1d4bdb2..f0b8232 100644
  		static UBOOL Entry=0;
  		if( !GIsCriticalError || Entry )
  		{
+diff --git a/Core/Inc/Ps5Cost.h b/Core/Inc/Ps5Cost.h
+new file mode 100644
+index 0000000..ac5b202
+--- /dev/null
++++ b/Core/Inc/Ps5Cost.h
+@@ -0,0 +1,26 @@
++// PS5 port diagnostics: per-frame cost by name, collected in ps5/glue/ps5_io.cpp and logged every 300 frames.
++#pragma once
++#ifdef UT_PS5
++extern "C" double ut_ps5_ms(void);
++extern "C" void ut_ps5_cost(const char* Group, const char* Name, double Ms);
++extern "C" void ut_ps5_cost_report(int Frames);
++// The per actor and per draw timers cost frame time themselves: define UT_PS5_COSTS to measure again.
++#ifdef UT_PS5_COSTS
++struct FPs5Cost
++{
++	const char* Group; const char* Name; double Start;
++	FPs5Cost( const char* G, const char* N ) : Group(G), Name(N), Start(ut_ps5_ms()) {}
++	~FPs5Cost() { ut_ps5_cost( Group, Name, ut_ps5_ms()-Start ); }
++};
++// The same for an object's class (the name is converted when the scope ends).
++#define PS5_CLASS_COST(Var,GroupName,Object) \
++	struct { const char* Group; UClass* Class; double Start; \
++		struct FEnd { const char* G; UClass* C; double S; ~FEnd() { ut_ps5_cost( G, appToAnsi(C->GetName()), ut_ps5_ms()-S ); } }; } Var##Info = { GroupName, (Object)->GetClass(), 0 }; \
++	decltype(Var##Info)::FEnd Var = { Var##Info.Group, Var##Info.Class, ut_ps5_ms() };
++#else
++struct FPs5Cost { FPs5Cost( const char*, const char* ) {} };
++#define PS5_CLASS_COST(Var,GroupName,Object)
++#endif
++#else
++#define PS5_CLASS_COST(Var,GroupName,Object)
++#endif
 diff --git a/Core/Src/FFileManagerStd.cpp b/Core/Src/FFileManagerStd.cpp
 index 3ba6b22..eb8733a 100644
 --- a/Core/Src/FFileManagerStd.cpp
@@ -779,7 +811,7 @@ index 881bd51..4bdd473 100644
  }
  void UDownload::Destroy()
 diff --git a/Engine/Src/UnGame.cpp b/Engine/Src/UnGame.cpp
-index 159e876..3a49805 100644
+index 159e876..5731734 100644
 --- a/Engine/Src/UnGame.cpp
 +++ b/Engine/Src/UnGame.cpp
 @@ -12,6 +12,18 @@
@@ -801,107 +833,7 @@ index 159e876..3a49805 100644
  
  /*-----------------------------------------------------------------------------
  	Object class implementation.
-@@ -2897,6 +2909,99 @@ ULevel* UGameEngine::LoadMap( const FURL& URL, UPendingLevel* Pending, const TMa
- //
- // Draw a global view.
- //
-+#ifdef UT_PS5
-+// L3 + R3 held on the pad toggles this (ps5_io.cpp): frame rate, frame time and a graph of the last frames, drawn from plain tiles.
-+extern "C" volatile int ut_ps5_overlay;
-+static void Ps5DrawOverlay( UViewport* Viewport, FRenderInterface* RI )
-+{
-+	static DOUBLE LastTime = 0.0;
-+	static FLOAT History[120];
-+	static INT HistoryPos = 0;
-+	DOUBLE Now = appSeconds();
-+	if( LastTime > 0.0 )
-+	{
-+		FLOAT Ms = (FLOAT)((Now - LastTime) * 1000.0);
-+		History[HistoryPos] = Ms;
-+		HistoryPos = (HistoryPos + 1) % 120;
-+	}
-+	LastTime = Now;
-+	if( !ut_ps5_overlay )
-+		return;
-+
-+	static FSolidColorTexture WhiteTexture(FColor(255,255,255,255));
-+	DECLARE_STATIC_UOBJECT( UProxyBitmapMaterial, WhiteMaterial, { WhiteMaterial->SetTextureInterface(&WhiteTexture); } );
-+	DECLARE_STATIC_UOBJECT( UFinalBlend, Blend, { Blend->FrameBufferBlending = FB_AlphaBlend; Blend->Material = WhiteMaterial; Blend->ZWrite = 0; Blend->ZTest = 0; } );
-+
-+	const FLOAT S = Viewport->SizeY / 1080.f;
-+	FCanvasUtil Canvas( &Viewport->RenderTarget, RI );
-+	#define OVL_RECT(x1,y1,x2,y2,c) Canvas.DrawTile( (x1),(y1),(x2),(y2),0,0,0,0,0,Blend,(c) )
-+
-+	// Averages over the last 30 frames, the newest frame time.
-+	FLOAT Sum = 0.f; INT N = 0;
-+	for( INT i=1; i<=30; i++ ) { FLOAT V = History[(HistoryPos + 120 - i) % 120]; if( V > 0.f ) { Sum += V; N++; } }
-+	FLOAT Avg = N ? Sum / N : 16.7f;
-+	FLOAT Last = History[(HistoryPos + 119) % 120];
-+	INT Fps = appRound( 1000.f / Max(Avg, 0.1f) );
-+
-+	// At the left edge, halfway down: the game's own information is along the top and the bottom.
-+	const FLOAT W = 372.f * S, H = 168.f * S, X0 = 24.f * S, Y0 = (Viewport->SizeY - H) * 0.5f;
-+	OVL_RECT( X0, Y0, X0 + W, Y0 + H, FColor(0,0,0,170) );
-+
-+	// Seven segment digits: a (top), b (upper right), c (lower right), d (bottom), e (lower left), f (upper left), g (middle).
-+	static const BYTE Seg[10] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F };
-+	struct FDraw
-+	{
-+		static FLOAT Digit( FCanvasUtil& C, UMaterial* M, FLOAT X, FLOAT Y, FLOAT S, INT D, FColor Col )
-+		{
-+			const FLOAT DW = 18.f * S, DH = 32.f * S, T = 4.f * S;
-+			BYTE Bits = Seg[Clamp(D,0,9)];
-+			if( Bits & 0x01 ) C.DrawTile( X, Y, X+DW, Y+T, 0,0,0,0,0,M,Col );
-+			if( Bits & 0x02 ) C.DrawTile( X+DW-T, Y, X+DW, Y+DH/2, 0,0,0,0,0,M,Col );
-+			if( Bits & 0x04 ) C.DrawTile( X+DW-T, Y+DH/2, X+DW, Y+DH, 0,0,0,0,0,M,Col );
-+			if( Bits & 0x08 ) C.DrawTile( X, Y+DH-T, X+DW, Y+DH, 0,0,0,0,0,M,Col );
-+			if( Bits & 0x10 ) C.DrawTile( X, Y+DH/2, X+T, Y+DH, 0,0,0,0,0,M,Col );
-+			if( Bits & 0x20 ) C.DrawTile( X, Y, X+T, Y+DH/2, 0,0,0,0,0,M,Col );
-+			if( Bits & 0x40 ) C.DrawTile( X, Y+DH/2-T/2, X+DW, Y+DH/2+T/2, 0,0,0,0,0,M,Col );
-+			return X + DW + 8.f*S;
-+		}
-+	};
-+	FColor FpsColor = Fps >= 55 ? FColor(90,255,90,255) : Fps >= 30 ? FColor(255,220,60,255) : FColor(255,80,80,255);
-+
-+	// Left: frames per second (two or three digits). Right: the last frame time in ms with one decimal.
-+	FLOAT X = X0 + 14.f*S, Y = Y0 + 12.f*S;
-+	INT Hundreds = Fps / 100, Tens = (Fps / 10) % 10, Ones = Fps % 10;
-+	if( Hundreds ) X = FDraw::Digit( Canvas, WhiteMaterial, X, Y, S, Hundreds, FpsColor ); else X += 26.f*S;
-+	X = FDraw::Digit( Canvas, WhiteMaterial, X, Y, S, Tens, FpsColor );
-+	X = FDraw::Digit( Canvas, WhiteMaterial, X, Y, S, Ones, FpsColor );
-+	// "fps" marker: a small tile to the right, to tell the two readings apart.
-+	OVL_RECT( X, Y + 26.f*S, X + 10.f*S, Y + 32.f*S, FpsColor );
-+	X = X0 + 190.f*S;
-+	INT Tenths = appRound( Last * 10.f );
-+	if( Tenths > 9999 ) Tenths = 9999;
-+	FColor MsColor = Last <= 17.5f ? FColor(90,255,90,255) : Last <= 34.f ? FColor(255,220,60,255) : FColor(255,80,80,255);
-+	if( Tenths >= 1000 ) X = FDraw::Digit( Canvas, WhiteMaterial, X, Y, S, Tenths / 1000, MsColor ); else X += 26.f*S;
-+	X = FDraw::Digit( Canvas, WhiteMaterial, X, Y, S, (Tenths / 100) % 10, MsColor );
-+	X = FDraw::Digit( Canvas, WhiteMaterial, X, Y, S, (Tenths / 10) % 10, MsColor );
-+	OVL_RECT( X - 4.f*S, Y + 28.f*S, X, Y + 32.f*S, MsColor );	// decimal point
-+	X += 6.f*S;
-+	FDraw::Digit( Canvas, WhiteMaterial, X, Y, S, Tenths % 10, MsColor );
-+
-+	// Graph: one bar per frame, oldest left, 0 to 50 ms high; lines at 60 fps (16.7 ms) and 30 fps (33.3 ms).
-+	const FLOAT GX = X0 + 6.f*S, GY1 = Y0 + H - 8.f*S, GH = 90.f*S, BarW = 3.f*S;
-+	for( INT i=0; i<120; i++ )
-+	{
-+		FLOAT V = History[(HistoryPos + i) % 120];
-+		if( V <= 0.f ) continue;
-+		FLOAT BH = Min( V, 50.f ) / 50.f * GH;
-+		FColor C = V <= 17.5f ? FColor(90,255,90,255) : V <= 34.f ? FColor(255,220,60,255) : FColor(255,80,80,255);
-+		OVL_RECT( GX + i * BarW, GY1 - BH, GX + (i+1) * BarW - 0.5f*S, GY1, C );
-+	}
-+	OVL_RECT( GX, GY1 - 16.7f/50.f*GH - 0.5f*S, GX + 120*BarW, GY1 - 16.7f/50.f*GH + 0.5f*S, FColor(255,255,255,200) );
-+	OVL_RECT( GX, GY1 - 33.3f/50.f*GH - 0.5f*S, GX + 120*BarW, GY1 - 33.3f/50.f*GH + 0.5f*S, FColor(255,255,255,120) );
-+	#undef OVL_RECT
-+}
-+#endif
-+
- void UGameEngine::Draw( UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* HitSize )
- {
- 	guard(UGameEngine::Draw);
-@@ -3077,17 +3182,17 @@ void UGameEngine::Draw( UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* Hit
+@@ -3077,17 +3089,17 @@ void UGameEngine::Draw( UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* Hit
  			if( Viewport->Actor->bCustomListener )
  			{
  				FPlayerSceneNode ListenerSceneNode(Viewport,&Viewport->RenderTarget,CameraActor,Viewport->Actor->ListenerLocation,Viewport->Actor->ListenerRotation,Viewport->Actor->FovAngle);
@@ -923,15 +855,7 @@ index 159e876..3a49805 100644
  
  		Viewport->Precaching = 1;
  
-@@ -3135,12 +3240,15 @@ void UGameEngine::Draw( UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* Hit
- 		Viewport->Precaching = 0;
- 
- 		Viewport->LodSceneNode = NULL;
-+#ifdef UT_PS5
-+		Ps5DrawOverlay( Viewport, Viewport->RI );
-+#endif
- 		Viewport->Unlock();
- 		Viewport->PendingFrame = Blit ? 1 : 0;
+@@ -3140,7 +3152,7 @@ void UGameEngine::Draw( UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* Hit
  
  		// Presented right away, not at the start of the next frame, so the next tick does not delay it.
  		if( Viewport->PendingFrame && !bNoPresent )
@@ -940,7 +864,7 @@ index 159e876..3a49805 100644
  	}
  
  	Viewport->Actor->Level->LevelAction = SavedAction;
-@@ -3463,8 +3571,69 @@ int UGameEngine::PackageRevisionLevel()
+@@ -3463,8 +3475,69 @@ int UGameEngine::PackageRevisionLevel()
  //
  // Update everything.
  //
@@ -1010,7 +934,7 @@ index 159e876..3a49805 100644
  	guard(UGameEngine::Tick);
  	INT LocalTickCycles=0;
  	clock(LocalTickCycles);
-@@ -3527,7 +3696,13 @@ void UGameEngine::Tick( FLOAT DeltaSeconds )
+@@ -3527,7 +3600,13 @@ void UGameEngine::Tick( FLOAT DeltaSeconds )
  	if( GLevel )
  	{
  		// tick the level
@@ -1024,7 +948,7 @@ index 159e876..3a49805 100644
  	}
  
  	guard(TickEntry);
-@@ -3712,7 +3887,13 @@ void UGameEngine::Tick( FLOAT DeltaSeconds )
+@@ -3712,7 +3791,13 @@ void UGameEngine::Tick( FLOAT DeltaSeconds )
  	if( Client )
  	{
  		clock(LocalClientCycles);
@@ -1363,6 +1287,20 @@ index d1607d2..318259a 100644
  			}
  		}
  	}
+diff --git a/Engine/Src/xDataObject.cpp b/Engine/Src/xDataObject.cpp
+index c0bd740..6ef30cf 100644
+--- a/Engine/Src/xDataObject.cpp
++++ b/Engine/Src/xDataObject.cpp
+@@ -44,7 +44,8 @@ static UPackage* CheckPackageLoaded(const FString& packageName, UBOOL bCreateIfN
+         UObject::ResetLoaders(pkg, 0, 1);
+ 
+         // Add new package to the manifest
+-        if (pkg && manifest)
++        // A saved file that would not load is already listed: AddEntry would assert.
++        if (pkg && manifest && manifest->FindEntry(packageName) < 0)
+             manifest->AddEntry(packageName);
+     }
+ 	// mh -- make sure the manifest is cleaned up
 diff --git a/IpDrv/Inc/UnSocketApi.h b/IpDrv/Inc/UnSocketApi.h
 index baec227..7843769 100644
 --- a/IpDrv/Inc/UnSocketApi.h
@@ -1477,10 +1415,10 @@ index 7993e18..2c02cc8 100644
  	// The touch and finger holding each on-screen control, a zero finger is free. The mouse is touch 0, finger 1.
  	SDL_TouchID			VJTouch[VJ_Count];
 diff --git a/SDLDrv/Src/SDLViewport.cpp b/SDLDrv/Src/SDLViewport.cpp
-index d089f2c..9409d17 100644
+index d089f2c..dd49997 100644
 --- a/SDLDrv/Src/SDLViewport.cpp
 +++ b/SDLDrv/Src/SDLViewport.cpp
-@@ -278,6 +278,50 @@ static UBOOL EditBoxFocused( UObject* GUIController )
+@@ -278,6 +278,53 @@ static UBOOL EditBoxFocused( UObject* GUIController )
  	return !ReadOnly || !(*(BITFIELD*)((BYTE*)Control + ReadOnly->Offset) & ReadOnly->BitMask);
  }
  
@@ -1494,6 +1432,9 @@ index d089f2c..9409d17 100644
 +int  ut_ps5_kb_button(int Button);
 +void ut_ps5_kb_axis(int Axis, int Value);
 +int  ut_ps5_kb_result(char* Out, int Capacity);
++// A USB mouse and keyboard (ps5/glue/ps5_kbm.cpp) arrive as SDL events.
++void ut_ps5_kbm_poll(SDL_Window* Window);
++int  ut_ps5_kbm_keyboard(void);
 +}
 +static UObject* Ps5FocusedEditBox( UObject* GUIController )
 +{
@@ -1531,7 +1472,7 @@ index d089f2c..9409d17 100644
  //
  // The seat count of the vehicle the player is in, 0 on foot, and in Seat the one the player holds.
  // Onslaught isn't linked either. Clients fill WeaponPawns in replication order, so a passenger's seat
-@@ -906,6 +950,7 @@ void USDLViewport::SwitchVirtualJoystick( UBOOL On )
+@@ -906,6 +953,7 @@ void USDLViewport::SwitchVirtualJoystick( UBOOL On )
  	GetOuterUSDLClient()->SetVirtualJoystick( On );
  	// The pad block stops polling once no pad is open, so held pad keys would never release.
  	PadHeld = 0;
@@ -1539,7 +1480,7 @@ index d089f2c..9409d17 100644
  	WeaponWheel = WW_None;
  	if( GUIController )
  		GUIController->ResetInput();
-@@ -1243,6 +1288,76 @@ void USDLViewport::UpdateGamepad( UBOOL InMenu, FLOAT DeltaSeconds )
+@@ -1243,6 +1291,76 @@ void USDLViewport::UpdateGamepad( UBOOL InMenu, FLOAT DeltaSeconds )
          SDL_Gamepad* Pad = USDLClient::Gamepad;
          AWeapon* Weapons[WheelMaxWeapons];
          SDL_UpdateGamepads();
@@ -1584,7 +1525,7 @@ index d089f2c..9409d17 100644
 +            }
 +            // A click in a menu arms a short wait for the focus to land on an edit box under the cursor.
 +            UBOOL ANow = (Now & (1u << SDL_GAMEPAD_BUTTON_SOUTH)) != 0;
-+            if( InMenu && ANow && !APrev )
++            if( InMenu && ANow && !APrev && !ut_ps5_kbm_keyboard() )
 +                Armed = 10;
 +            APrev = ANow;
 +            if( !InMenu )
@@ -1616,7 +1557,7 @@ index d089f2c..9409d17 100644
          FLOAT StickX = SDL_GetGamepadAxis( Pad, SDL_GAMEPAD_AXIS_LEFTX ) / 32767.f, StickY = SDL_GetGamepadAxis( Pad, SDL_GAMEPAD_AXIS_LEFTY ) / 32767.f;
          for( INT i=0; i<ARRAY_COUNT(Keys); i++ )
          {
-@@ -1268,6 +1383,21 @@ void USDLViewport::UpdateGamepad( UBOOL InMenu, FLOAT DeltaSeconds )
+@@ -1268,6 +1386,21 @@ void USDLViewport::UpdateGamepad( UBOOL InMenu, FLOAT DeltaSeconds )
              // Keys follow press edges only, so a button held while a menu opens or closes does not fire late.
              // The stick is tracked in game too but only sends keys in menus, so one already pushed when a menu opens does not step it.
              UBOOL Send = Keys[i] && (InMenu || i <= SDL_GAMEPAD_BUTTON_MISC1 + 2);
@@ -1638,7 +1579,7 @@ index d089f2c..9409d17 100644
              if( Pressed && !(PadHeld & Bit) )
              {
                  PadHeld |= Bit;
-@@ -1284,7 +1414,7 @@ void USDLViewport::UpdateGamepad( UBOOL InMenu, FLOAT DeltaSeconds )
+@@ -1284,7 +1417,7 @@ void USDLViewport::UpdateGamepad( UBOOL InMenu, FLOAT DeltaSeconds )
                      WeaponWheelPick = NULL;
                  }
                  else if( Send )
@@ -1647,7 +1588,7 @@ index d089f2c..9409d17 100644
              }
              else if( !Pressed && (PadHeld & Bit) )
              {
-@@ -1292,7 +1422,7 @@ void USDLViewport::UpdateGamepad( UBOOL InMenu, FLOAT DeltaSeconds )
+@@ -1292,7 +1425,7 @@ void USDLViewport::UpdateGamepad( UBOOL InMenu, FLOAT DeltaSeconds )
                  if( Keys[i] == IK_Joy11 && WeaponWheel != WW_None )
                      ReleaseWeaponWheel();
                  else if( Send )
@@ -1656,7 +1597,7 @@ index d089f2c..9409d17 100644
              }
          }
          UpdateWeaponWheel( Pad, InMenu, DeltaSeconds );
-@@ -1318,6 +1448,43 @@ void USDLViewport::UpdateGamepad( UBOOL InMenu, FLOAT DeltaSeconds )
+@@ -1318,6 +1451,43 @@ void USDLViewport::UpdateGamepad( UBOOL InMenu, FLOAT DeltaSeconds )
              for( INT i=0; i<ARRAY_COUNT(Axes); i++ )
                  Input->DirectAxis( Axes[i], V[i], DeltaSeconds );
          }
@@ -1700,7 +1641,18 @@ index d089f2c..9409d17 100644
      }
  }
  
-@@ -2009,6 +2176,9 @@ UBOOL USDLViewport::ResizeViewport( DWORD NewBlitFlags, INT InNewX, INT InNewY,
+@@ -1606,6 +1776,10 @@ void USDLViewport::UpdateInput( UBOOL Reset, FLOAT DeltaSeconds )
+ 	UBOOL Resized = false;
+ 	FLOAT DX = 0, DY = 0;
+ 
++#if defined(UT_PS5)
++	ut_ps5_kbm_poll( Client->Window );
++#endif
++
+ 	SDL_Event Event;
+ 	while( SDL_PollEvent( &Event ) )
+ 	{
+@@ -2009,6 +2183,9 @@ UBOOL USDLViewport::ResizeViewport( DWORD NewBlitFlags, INT InNewX, INT InNewY,
  	// A browser grants no pointer lock in the call that enters fullscreen, so its menus keep the page cursor.
  #ifdef __EMSCRIPTEN__
  	bWindowsMouseAvailable = 1;

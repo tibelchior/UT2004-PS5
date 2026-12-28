@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include <SDL3/SDL.h>
+#include "perf_panel.h"
 
 extern "C" {
 int sceSystemServiceHideSplashScreen(void);
@@ -100,7 +101,6 @@ static_assert(offsetof(Sample, connected) == 0x4c, "connection state sits at 0x4
 constexpr uint32_t kIntercepted = 0x80000000u;
 
 }  // namespace
-extern "C" volatile int ut_ps5_overlay = 0;
 extern "C" int ut_ps5_kb_active(void);  // ps5_keyboard.cpp
 namespace {
 
@@ -157,22 +157,12 @@ void *pad_main(void *) {
         }
         if (!g_virtual) continue;
         uint32_t b = connected ? s.buttons : 0;
-        // L3 + R3 held for a second toggles the frame rate and frame time overlay; the two buttons stay out of the game until released.
+        // L3 + R3: the performance panel. Neither click reaches the game until both have been released.
         {
-            static int combo_ms = 0;
-            static bool combo_fired = false;
-            if ((b & (L3 | R3)) == (L3 | R3)) {
-                combo_ms += 4;
-                if (combo_ms >= 1000 && !combo_fired) {
-                    combo_fired = true;
-                    ut_ps5_overlay = !ut_ps5_overlay;
-                    note("L3 + R3 held: frame overlay %s", ut_ps5_overlay ? "on" : "off");
-                }
-            } else {
-                combo_ms = 0;
-                if (!(b & (L3 | R3))) combo_fired = false;
-            }
-            if (combo_fired) b &= ~(L3 | R3);
+            static bool combo = false;
+            if (pp_pad((b & L3) != 0, (b & R3) != 0)) combo = true;
+            else if (!(b & (L3 | R3))) combo = false;
+            if (combo) b &= ~(L3 | R3);
         }
         // Adrenaline combos: while L1 is held the d-pad stands in for the movement keys, so the game's own sequences
         // work (up up up up = speed, ...). L1 itself (previous weapon) is sent on release, and only if no direction was

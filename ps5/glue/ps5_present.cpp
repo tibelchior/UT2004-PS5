@@ -9,6 +9,7 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #include "glesvk.h"
+#include "perf_panel.h"
 
 #include <algorithm>
 #include <chrono>
@@ -84,6 +85,7 @@ struct State {
     VkSurfaceKHR surface = VK_NULL_HANDLE;
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     VkExtent2D extent{};
+    VkFormat format = VK_FORMAT_UNDEFINED;
     std::vector<VkImage> images;
     VkCommandPool pool = VK_NULL_HANDLE;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
@@ -99,6 +101,7 @@ struct State {
     unsigned long frames = 0;
     bool anisotropy = false, line_fill = false, ready_for_renderer = false;
 } g;
+pp_vk g_panel;  // the performance panel; the GPU time comes from the renderer (glesvk_core.cpp)
 
 bool load_instance() {
     auto get = vk_icdGetInstanceProcAddr;
@@ -239,6 +242,7 @@ bool init_display(int want_w, int want_h) {
     sc.minImageCount = std::max(caps.minImageCount, 2u);
     if (caps.maxImageCount && sc.minImageCount > caps.maxImageCount) sc.minImageCount = caps.maxImageCount;
     sc.imageFormat = format.format;
+    g.format = format.format;
     sc.imageColorSpace = format.colorSpace;
     sc.imageExtent = g.extent;
     sc.imageArrayLayers = 1;
@@ -269,6 +273,8 @@ bool init_display(int want_w, int want_h) {
     VkSemaphoreCreateInfo sem{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     CHECK(vkCreateSemaphore(g.device, &sem, nullptr, &g.acquired));
     CHECK(vkCreateSemaphore(g.device, &sem, nullptr, &g.done));
+    pp_vk_init(&g_panel, g.instance, g.physical, g.device, vk_icdGetInstanceProcAddr, 0);
+    pp_set_note("CPU thread / GPU renderer");
     return true;
 }
 
@@ -358,6 +364,7 @@ bool present(const void *pixels, int w, int h, int pitch) {
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     CHECK(vkBeginCommandBuffer(g.cmd, &begin));
+    pp_vk_begin(&g_panel, g.cmd, 0);
 
     barrier(g.source, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
@@ -389,8 +396,11 @@ bool present(const void *pixels, int w, int h, int pitch) {
     blit.dstOffsets[1] = {x0 + int32_t(dw), y0 + int32_t(dh), 1};
     vkCmdBlitImage(g.cmd, g.source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
                    (dw == w && dh == h) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
+    pp_set_mode("Vulkan", w, h, int(dw), int(dh), int(g.extent.height), nullptr);
+    pp_vk_panel(&g_panel, g.cmd, 0, target, g.extent.width, g.extent.height, g.format);  // over the finished picture
     barrier(target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0,
             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+    pp_vk_end(&g_panel, g.cmd, 0);
     CHECK(vkEndCommandBuffer(g.cmd));
 
     const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
@@ -436,6 +446,7 @@ bool present_image(VkImage image, int w, int h) {
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     CHECK(vkBeginCommandBuffer(g.cmd, &begin));
+    pp_vk_begin(&g_panel, g.cmd, 0);
 
     // The shim's rendering of this frame, queued just before, has to be visible to the blit.
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -464,8 +475,11 @@ bool present_image(VkImage image, int w, int h) {
     blit.dstOffsets[1] = {x0 + int32_t(dw), y0 + int32_t(dh), 1};
     vkCmdBlitImage(g.cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
                    (dw == w && dh == h) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
+    pp_set_mode("Vulkan", w, h, int(dw), int(dh), int(g.extent.height), nullptr);
+    pp_vk_panel(&g_panel, g.cmd, 0, target, g.extent.width, g.extent.height, g.format);  // over the finished picture
     barrier(target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0,
             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+    pp_vk_end(&g_panel, g.cmd, 0);
     CHECK(vkEndCommandBuffer(g.cmd));
 
     const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
@@ -497,23 +511,20 @@ bool present_image(VkImage image, int w, int h) {
 
 // Called by SDL's dummy video driver for every finished frame (XRGB8888, `pitch` bytes per row).
 extern "C" void ut_ps5_kb_draw(void *pixels, int w, int h, int pitch);  // ps5_keyboard.cpp
-extern "C" void ut_ps5_stats_draw(void *pixels, int w, int h, int pitch);  // ps5_keyboard.cpp
 
 extern "C" void ut_ps5_present(const void *pixels, int width, int height, int pitch) {
     if (g.tried && !g.device) return;  // initialisation failed once: do not retry every frame
     if (!g.tried) g.tried = true;
-    ut_ps5_stats_draw(const_cast<void *>(pixels), width, height, pitch);  // the statistics overlay, when switched on
     ut_ps5_kb_draw(const_cast<void *>(pixels), width, height, pitch);  // the on-screen keyboard, when it is open
     if (!present(pixels, width, height, pitch) && !g.device) say("presenter disabled");
 }
 
-// The shim's image path (glesvk_SetPresentImageCallback). Declines while the overlays, which draw into pixels, are up.
+// The shim's image path (glesvk_SetPresentImageCallback). Declines while the keyboard, which draws into pixels, is up.
 extern "C" int ut_ps5_kb_active(void);
-extern "C" int ut_ps5_stats_get(void);
 extern "C" int ut_ps5_present_image(void *image, int width, int height, void *) {
     if (g.tried && !g.device) return 0;
     if (!g.device && !g.tried) return 0;  // the first frames take the pixel path, which brings the display up
-    if (ut_ps5_kb_active() || ut_ps5_stats_get()) return 0;
+    if (ut_ps5_kb_active()) return 0;
     static bool noted = false;
     const bool ok = present_image(static_cast<VkImage>(image), width, height);
     if (!noted) {

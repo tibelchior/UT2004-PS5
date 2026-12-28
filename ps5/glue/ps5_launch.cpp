@@ -56,6 +56,27 @@ bool writable(const std::string &dir) {
 }
 
 
+// Profiles are saved to <data>/.ut2004/Saves (../Saves from the base directory). Builds up to 1.0.0 wrote an ini that
+// looked for them in the game folder: a saved profile was not loaded again, and creating it anew stopped the game.
+void fix_save_path(const std::string &ini) {
+    std::string text;
+    if (FILE *f = std::fopen(ini.c_str(), "rb")) {
+        char buf[8192];
+        size_t n;
+        while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, n);
+        std::fclose(f);
+    }
+    const std::string wrong = "Paths=/app0/UT2004/Saves/*.uvx", right = "Paths=../Saves/*.uvx";
+    const size_t at = text.find(wrong);
+    if (at == std::string::npos) return;
+    text.replace(at, wrong.size(), right);
+    if (FILE *f = std::fopen(ini.c_str(), "wb")) {
+        std::fwrite(text.data(), 1, text.size(), f);
+        std::fclose(f);
+        std::fprintf(stderr, "[ps5-launch] profile folder fixed in %s\n", ini.c_str());
+    }
+}
+
 // Sets key=value in [section] of an ini when the key is missing or empty (a value the player set is kept).
 // Replacement game files: anything under <data>/override/<Maps|Textures|...> is used instead of the file of the same
 // name in the game folder. The engine takes the first match in its Paths list, so the override folders go first.
@@ -482,6 +503,8 @@ extern "C" int __wrap_main(int argc, char **argv) {
     }
     apply_video_profile(g_data + "/.ut2004/System/UT2004.ini", g_data + "/.ut2004/System/ps5-video-profile-2");
     apply_overrides(g_data + "/.ut2004/System/UT2004.ini");
+    fix_save_path(g_data + "/.ut2004/System/UT2004.ini");
+    fix_save_path(g_data + "/.ut2004/System/Default.ini");
     // Online play. Packages downloaded from servers need a cache folder, which only the Windows build sets by itself.
     std::filesystem::create_directories(g_data + "/.ut2004/Cache", ec);
     ini_default(g_data + "/.ut2004/System/UT2004.ini", "Core.System", "CachePath", (g_data + "/.ut2004/Cache").c_str(), true);

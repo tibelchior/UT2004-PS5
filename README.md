@@ -23,8 +23,8 @@ Copy `dist/PPSA99803` to `/data/homebrew/PPSA99803` on the console. After a code
 
 ### Release zips
 ```
-tools/package-release.sh 1.0.0    # dist/UT2004-PS5-v1.0.0.zip: title and licences, no game data
-tools/package-private.sh 1.0.0    # adds the caches from dist/PPSA99803-full-private.zip; own use only
+tools/package-release.sh 1.5.0    # dist/UT2004-PS5-v1.5.0.zip: title and licences, no game data
+tools/package-private.sh 1.5.0    # adds the caches from dist/PPSA99803-full-private.zip; own use only
 ```
 
 ### Engine patches
@@ -39,7 +39,7 @@ git -C metoolkit-karma apply <port>/ps5/patches/karma-ps5.patch
 After editing engine code, regenerate them (from the clone):
 
 ```
-git add -N Core/Inc/Ps5Cost.h   # and any other new source file
+git add -N Core/Inc/Ps5Cost.h   # and any other new source file: without this the patch silently leaves it out
 git diff --binary --ignore-submodules=all -- . ':(exclude)OpenGLDrv' > <port>/ps5/patches/engine-ps5.patch
 git diff --binary -- OpenGLDrv > <port>/ps5/patches/opengldrv-glesvk.patch
 git -C metoolkit-karma diff --binary > <port>/ps5/patches/karma-ps5.patch
@@ -52,11 +52,19 @@ Everything the game writes is in `/data/homebrew/PPSA99803/data`.
 | --- | --- |
 | Log | `data/ut2k4.log` |
 | Resolution | file `data/output` holding `1080`, `1440` (default) or `2160` |
-| Frame rate and frame time graph (middle left) | hold L3+R3 for one second |
+| Performance panel: frame rate, CPU and GPU times and graphs (middle left) | press L3+R3 together |
 | Adrenaline combos (at 100) | hold L1 and tap the d-pad, see below |
-| On-screen keyboard | press A on a text field in a menu |
+| On-screen keyboard | press A on a text field in a menu (not while a USB keyboard is in use) |
+| USB mouse and keyboard | plug them in, see below |
 | Replace game files without touching them | put them in `data/override/{System,Maps,Textures,Sounds,Music,StaticMeshes,Animations}` |
 | CD key for online play | `data/cdkey`, see [docs/ONLINE-PLAY.md](docs/ONLINE-PLAY.md) |
+
+### Mouse and keyboard
+A USB mouse and keyboard work beside the controller, with the game's own bindings (Settings, Input, Configure
+Controls). Typing uses the US layout. The console only reports a keyboard after its first key press.
+To turn both off, create an empty file `data/no-kbm`. USB devices work on the console; Bluetooth ones are untested.
+The reading code follows [griches/PS5_Quake3e](https://github.com/griches/PS5_Quake3e) (`ps5/src/platform.c`,
+MIT, Copyright (C) 2026 Mihawk).
 
 ### Adrenaline combos
 With adrenaline at 100, hold L1 and tap the d-pad quickly, then let go. A tap of L1 alone is still previous weapon.
@@ -82,7 +90,7 @@ package step). `art/icon.png` and `art/wallpaper.png` are used for the home scre
 - **Engine** (`ps5/engine/CMakeLists.txt`): static libraries from the engine's own module lists, plus ogg/vorbis,
   squish, speex, Bullet/Karma, SDL3 (dummy video, virtual gamepad) and OpenAL Soft feeding sceAudioOut
   (`ps5/patches/openal`). HTTP (curl) and WebRTC are stubbed (`ps5/engine/stubs`).
-- **Title** (`ps5/glue`): launch and ini setup, pad, audio, presentation, on-screen keyboard.
+- **Title** (`ps5/glue`): launch and ini setup, pad, mouse and keyboard, audio, presentation, on-screen keyboard.
   `tools/container/title.sh` links it and replaces the toolkit's disabled `getaddrinfo` with a real resolver.
 
 Console behaviour that cost time: `std::filesystem::copy_file` fails; `fcntl(O_NONBLOCK)` fails on sockets (use

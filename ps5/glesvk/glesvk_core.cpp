@@ -6,6 +6,8 @@
 
 #ifdef UT_PS5
 extern "C" PFN_vkVoidFunction vk_icdGetInstanceProcAddr(VkInstance, const char*);
+#include "perf_panel.h"
+static pp_vk_timer PanelTimer;	// GPU time of each command buffer, for the performance panel
 // Milliseconds the CPU waited: [0] for a frame slot's fence (the GPU is behind), [1] for the presenter's blit fence, [2] for the display (vsync).
 extern "C" double glesvk_WaitMs[3] = {0, 0, 0};
 static double NowMs() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -288,6 +290,9 @@ void BeginSlot()
 		S.InFlight = false;
 		D.Completed = std::max(D.Completed, S.Serial);
 	}
+#ifdef UT_PS5
+	pp_gpu_add(pp_vk_timer_take(&PanelTimer, (unsigned)D.SlotIndex));
+#endif
 	for( VkDescriptorPool P : S.Pools ) vkResetDescriptorPool(D.Dev, P, 0);
 	S.PoolIndex = 0;
 	S.SetCache.clear();
@@ -299,6 +304,16 @@ void BeginSlot()
 	VkCommandBufferBeginInfo BI{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
 	BI.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 	VKC(vkBeginCommandBuffer(S.Cb, &BI));
+#ifdef UT_PS5
+	static bool PanelTimerTried = false;
+	if( !PanelTimerTried )
+	{
+		PanelTimerTried = true;
+		auto Get = (PFN_vkGetDeviceProcAddr)vk_icdGetInstanceProcAddr(D.Inst, "vkGetDeviceProcAddr");
+		if( Get ) pp_vk_timer_init(&PanelTimer, D.Dev, Get, D.Props.limits.timestampPeriod);
+	}
+	pp_vk_timer_begin(&PanelTimer, S.Cb, (unsigned)D.SlotIndex);
+#endif
 	D.CurSerial = ++D.NextSerial;
 	S.Serial = D.CurSerial;
 	if( OnNewCb ) OnNewCb();
@@ -307,6 +322,9 @@ void BeginSlot()
 void Submit(bool Wait)
 {
 	Slot& S = D.Slots[D.SlotIndex];
+#ifdef UT_PS5
+	pp_vk_timer_end(&PanelTimer, S.Cb, (unsigned)D.SlotIndex);
+#endif
 	VKC(vkEndCommandBuffer(S.Cb));
 	VkSubmitInfo SI{VK_STRUCTURE_TYPE_SUBMIT_INFO};
 	SI.commandBufferCount = 1;
